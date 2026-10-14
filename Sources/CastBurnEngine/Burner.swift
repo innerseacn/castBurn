@@ -30,8 +30,19 @@ public struct BurnOptions: Sendable {
     }
 }
 
+/// 刻录操作统一接口：CDBOW 后端（`BurnOperation`）与路线 B 后端（`RouteBOperation`）都实现它，
+/// GUI（Sources/castburn）只依赖本协议，因此加第三条烧录路线时 UI 层无需改动。
+public protocol BurnRunning: AnyObject {
+    var progress: BurnOperation.Progress { get }
+    var isFinished: Bool { get }
+    func poll()
+    func statusSummary() -> String
+    /// 中止。**刻录进行中必须拒绝中断**（半途杀进程会卡死光驱、可能报废盘，见 AGENTS 坑 24/26）。
+    func abort()
+}
+
 /// 刻录操作句柄。调用方通过 poll() 轮询进度（v0 简化；后续可换通知驱动）。
-public final class BurnOperation {
+public final class BurnOperation: BurnRunning {
 
     public struct Progress: Equatable, Sendable {
         public enum State: Equatable, Sendable {

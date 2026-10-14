@@ -13,7 +13,9 @@ func usage() {
     print("""
     castburn-probe
       devices                 列出所有刻录设备及盘状态
+      caps [bsd]              打印设备写能力键（CanWrite*/Strategy/Profile）
       disc [bsd]              dump 盘上 session/track 布局（实验①：读 multi-session 布局）
+      tray <close|eject> [bsd] 软件开关托盘（等价重新插盘，让光驱刷新盘结构缓存）
       burn <路径>...           写入 UDF session（实验②空白盘首写 / 实验③追刻）
         --bsd <diskN>         指定设备（缺省第一个设备）
         --no-verify           跳过写后校验
@@ -82,6 +84,54 @@ case "devices":
     for d in devices {
         print("· \(d)")
     }
+
+case "caps":
+    let rest = Array(args.dropFirst())
+    let bsd = rest.first(where: { !$0.hasPrefix("--") })
+    guard let device = DiscProbe.device(bsdName: bsd) else {
+        print("错误：未找到设备 \(bsd ?? "(第一个设备)")")
+        exit(1)
+    }
+    let info = device.info() ?? [:]
+    print("设备: \(device.displayName() ?? "unknown")")
+    print("writesCD=\(device.writesCD()) writesDVD=\(device.writesDVD())")
+    let desc = { (v: Any?) -> String in
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return "\(n)" }
+        if let b = v as? Bool { return "\(b)" }
+        return "\(v as Any)"
+    }
+    if let caps = info[DRDeviceWriteCapabilitiesKey] as? [AnyHashable: Any] {
+        print("写能力字典 (info[\(DRDeviceWriteCapabilitiesKey)]):")
+        for k in caps.keys.compactMap({ $0 as? String }).sorted() {
+            print("  \(k) = \(desc(caps[k]))")
+        }
+    } else {
+        print("（info 里没有 \(DRDeviceWriteCapabilitiesKey) 子字典）")
+    }
+    let top = info.keys.compactMap { $0 as? String }.sorted()
+    for k in top where k.contains("Strategy") || k.contains("Interconnect") || k.contains("Vendor") || k.contains("Product") {
+        print("  info[\(k)] = \(desc(info[k]))")
+    }
+    let media = DiscProbe.deviceInfo(device).status
+    print("盘状态: \(media)")
+
+case "tray":
+    let rest = Array(args.dropFirst())
+    let action = rest.first ?? "close"
+    let bsd = rest.dropFirst().first(where: { !$0.hasPrefix("--") })
+    guard let device = DiscProbe.device(bsdName: bsd) else {
+        print("错误：未找到设备 \(bsd ?? "(第一个设备)")")
+        exit(1)
+    }
+    let ok: Bool
+    switch action {
+    case "eject": ok = device.openTray()
+    case "close": ok = device.closeTray()
+    default: print("错误：tray 只接受 close|eject"); exit(2)
+    }
+    print(ok ? "✅ tray \(action) 成功" : "❌ tray \(action) 失败")
+    if !ok { exit(1) }
 
 case "disc":
     let raw = args.contains("--raw")

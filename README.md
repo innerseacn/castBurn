@@ -1,6 +1,6 @@
 # castBurn
 
-把文件**追加**到光盘的 macOS 工具（Swift + [CDBOW](https://github.com/ka3de2/CDBOW)）。
+把文件**追加**到光盘的 macOS 工具（Swift + [DiscRecording](https://developer.apple.com/documentation/discrecording)；本仓旧称 CDBOW）。
 单一动词：拖入文件 → 拷贝到光盘。只能追加，不能删除已刻文件。
 
 规格：[`docs/specs/castburn-v1.md`](docs/specs/castburn-v1.md)

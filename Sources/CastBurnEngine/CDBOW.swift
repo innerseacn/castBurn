@@ -1,7 +1,9 @@
 // CDBOW.swift — DiscRecording.framework (CDBOW) 的 Swift 薄封装入口
 //
-// 设计约束：UI 与 CLI 不直接 import DiscRecording，只通过 CastBurnEngine 的
-// 值类型 API（DiscStatus / DeviceInfo / BurnOperation）。本文件是唯一的框架触点。
+// 约束：GUI（Sources/castburn）不 import DiscRecording，只用 CastBurnEngine 的
+// 值类型 API（DiscStatus / DeviceInfo / BurnOperation）。引擎内的 Burner / DiscProbe
+// 与 castburn-probe 诊断 CLI 直接 import 框架；本文件提供共享工具（cdbowKey /
+// DeviceInfo / EngineError），不是唯一触点。
 
 import Foundation
 import DiscRecording
@@ -27,6 +29,10 @@ public enum EngineError: LocalizedError {
     case cannotCreateFileObject(String)
     case cannotCreateTrack
     case burnFailed(String)
+    /// 路线 B：找不到外部 cdrtools（mkisofs / cdrecord）
+    case routeBToolsMissing
+    /// 路线 B：盘状态声称可追刻，但读不到下一 session 起始扇区
+    case nextSessionUnknown
 
     public var errorDescription: String? {
         switch self {
@@ -48,6 +54,10 @@ public enum EngineError: LocalizedError {
             return "无法创建刻录轨道"
         case .burnFailed(let detail):
             return "刻录失败: \(detail)"
+        case .routeBToolsMissing:
+            return "未找到 cdrecord / mkisofs（请先 brew install cdrtools）"
+        case .nextSessionUnknown:
+            return "无法确定下一个 session 的起始位置（盘状态异常，可尝试重新插拔光盘）"
         }
     }
 }

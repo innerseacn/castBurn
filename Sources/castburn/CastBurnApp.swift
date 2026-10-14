@@ -17,9 +17,12 @@ final class AppModel: ObservableObject {
     @Published var selectedBsd: String?
     @Published var discStatus: DiscStatus = DiscStatus(kind: .noDrive)
     @Published var pendingFiles: [URL] = []
-    @Published var burn: BurnOperation?
+    @Published var burn: (any BurnRunning)?
     @Published var burnProgress: BurnOperation.Progress?
     @Published var lastError: String?
+    /// 本次实际使用的引擎（展示在底部），nil = 还没烧过
+    @Published var activeEngine: String?
+    @Published var engineChoice: EngineChoice = .auto
 
     private var pollTimer: Timer?
 
@@ -85,20 +88,49 @@ final class AppModel: ObservableObject {
             lastError = "当前盘状态不可写：\(discStatus)"
             return
         }
-        guard let device = DiscProbe.device(bsdName: info.bsdName) else {
-            lastError = "设备已消失"
-            return
+        // 引擎选择：自动模式下，可追刻的盘 / 空白 DVD 走路线 B——
+        // 框架（CDBOW）对 DVD 写完就封盘，一旦封了后面就再也追刻不了。
+        let useRouteB: Bool
+        switch engineChoice {
+        case .cdbow:
+            useRouteB = false
+        case .routeB:
+            useRouteB = true
+        case .auto:
+            useRouteB = RouteB.shouldAutoUse(kind: info.status.kind,
+                                             mediaType: info.status.mediaType,
+                                             toolsAvailable: RouteB.toolsAvailable)
         }
         do {
-            let op = try Burner.start(device: device, files: pendingFiles, options: BurnOptions())
-            burn = op
-            burnProgress = op.progress
+            if useRouteB {
+                let op = try RouteB.start(files: pendingFiles,
+                                          bsdName: info.bsdName,
+                                          status: info.status)
+                burn = op
+                activeEngine = "cdrecord"
+            } else {
+                guard let device = DiscProbe.device(bsdName: info.bsdName) else {
+                    throw EngineError.deviceGone
+                }
+                let op = try Burner.start(device: device, files: pendingFiles, options: BurnOptions())
+                burn = op
+                activeEngine = "CDBOW"
+            }
+            burnProgress = burn?.progress
             pendingFiles = []
             lastError = nil
         } catch {
             lastError = error.localizedDescription
         }
     }
+}
+
+/// 烧录引擎选项。
+enum EngineChoice: String, CaseIterable, Identifiable {
+    case auto = "自动"
+    case cdbow = "CDBOW（框架）"
+    case routeB = "cdrecord（路线 B）"
+    var id: String { rawValue }
 }
 
 // MARK: - 界面
@@ -120,6 +152,12 @@ struct ContentView: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
             }
+
+            Picker("引擎", selection: $model.engineChoice) {
+                ForEach(EngineChoice.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .disabled(model.burn != nil)
 
             StatusCard(status: model.discStatus)
 
@@ -148,7 +186,7 @@ struct ContentView: View {
 
             Spacer()
 
-            Text("只能追加文件到盘中，不能删除已刻文件 · 引擎 CDBOW · v0.1")
+            Text("只能追加文件到盘中，不能删除已刻文件 · 引擎 \(model.activeEngine ?? "自动") · v0.1")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -160,8 +198,8 @@ struct ContentView: View {
         switch p.state {
         case .idle: return "等待中"
         case .preparing: return "准备中…"
-        case .burning: return "刻录中… \(Int(max(p.percent, 0)))%"
-        case .verifying: return "校验中… \(Int(max(p.percent, 0)))%"
+        case .burning: return p.percent < 0 ? "刻录中…" : "刻录中… \(Int(p.percent))%"
+        case .verifying: return p.percent < 0 ? "校验中…" : "校验中… \(Int(p.percent))%"
         case .done: return "完成"
         case .failed(let e): return "失败：\(e)"
         }

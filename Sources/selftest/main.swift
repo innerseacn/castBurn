@@ -69,5 +69,38 @@ check("默认烧后挂载", def.mountAfter)
 let custom = BurnOptions(verify: false, maxSpeed: false, mountAfter: false)
 check("三项可关", !custom.verify && !custom.maxSpeed && !custom.mountAfter)
 
+// ── RouteB：路线 B（cdrecord）命令行组装 ─────────────────────
+
+let img = RouteB.imageArgs(files: ["/a", "/b"], output: "/tmp/x.iso", nextSessionStart: nil)
+check("镜像参数含 -udf -r -V", img.contains("-udf") && img.contains("-r") && img.contains("-V"))
+check("默认卷标 CASTBURN", img[img.firstIndex(of: "-V")! + 1] == RouteB.volumeLabel)
+check("首写不带 -C", !img.contains("-C"))
+check("-o 位于文件列表之前", img.firstIndex(of: "-o")! < img.count - 1)
+
+let imgAppend = RouteB.imageArgs(files: ["/a"], output: "/x.iso", nextSessionStart: 93952)
+check("追刻 -C 0,93952", imgAppend[imgAppend.firstIndex(of: "-C")! + 1] == "0,93952")
+
+let burnFirst = RouteB.burnArgs(image: "/x.iso", append: false)
+check("首写含 -waiti -multi -data",
+      burnFirst.contains("-waiti") && burnFirst.contains("-multi") && burnFirst.contains("-data"))
+check("首写不带 -force", !burnFirst.contains("-force"))
+check("追刻加 -force", RouteB.burnArgs(image: "/x.iso", append: true).contains("-force"))
+
+check("首写无需 -fix", RouteB.fixArgs(append: false) == nil)
+check("追刻须 -waiti -force -fix", RouteB.fixArgs(append: true) == ["-waiti", "-force", "-fix"])
+
+// ── RouteB：自动引擎选择 ─────────────────────────────────────
+
+check("工具缺失 → 不用路线 B",
+      !RouteB.shouldAutoUse(kind: .appendable, mediaType: "DVD-R", toolsAvailable: false))
+check("可追刻盘 → 自动用路线 B",
+      RouteB.shouldAutoUse(kind: .appendable, mediaType: nil, toolsAvailable: true))
+check("空白 DVD → 自动用路线 B（框架会把 DVD 封死）",
+      RouteB.shouldAutoUse(kind: .blank, mediaType: "DVD-R", toolsAvailable: true))
+check("空白 CD → 走框架（首写已验证）",
+      !RouteB.shouldAutoUse(kind: .blank, mediaType: "CD-R", toolsAvailable: true))
+check("已关闭盘 → 不写",
+      !RouteB.shouldAutoUse(kind: .sealed, mediaType: "DVD-R", toolsAvailable: true))
+
 print(failures == 0 ? "\n全部通过" : "\n\(failures) 个失败")
 exit(failures == 0 ? 0 : 1)
