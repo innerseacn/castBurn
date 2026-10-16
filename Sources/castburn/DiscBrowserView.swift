@@ -1,0 +1,370 @@
+// DiscBrowserView.swift — 读盘浏览器：绕过「macOS 只挂第一个 session」，看/取任意 session 的内容
+//
+// 交互（与用户确认过的方向）：
+//  - 单列表 + 面包屑路径；顶部 session 切换器，缺省最新
+//  - 选中文件/文件夹后导出到本地（保留原目录结构）
+//  - 盘已挂载时先提示解挂（macOS 挂载状态只映射被选中的 session）
+//  - xorriso 缺失时给出 brew 安装命令
+//
+// 解析与子进程全在引擎（CastBurnEngine.DiscReader）；本视图不 import DiscRecording。
+
+import SwiftUI
+import AppKit
+import CastBurnEngine
+
+final class DiscBrowserModel: ObservableObject {
+    @Published var sessions: [DiscSession] = []
+    @Published var selectedSession: Int?
+    /// 当前 session 的全量扁平树（根在前）
+    @Published var entries: [DiscEntry] = []
+    @Published var currentPath = "/"
+    @Published var selection: Set<String> = []
+    @Published var mountedAt: [String] = []
+    @Published var busy = false
+    @Published var error: String?
+    @Published var statusLine: String?
+
+    let bsdName: String?
+    private var target: String?
+
+    init(bsdName: String?) {
+        self.bsdName = bsdName
+    }
+
+    var xorrisoAvailable: Bool { DiscReader.available }
+
+    /// 当前路径下的子项：文件夹在前，再按名字排序。
+    var visibleEntries: [DiscEntry] {
+        entries
+            .filter { $0.parent == currentPath }
+            .sorted { a, b in
+                if a.isDirectory != b.isDirectory { return a.isDirectory }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+    }
+
+    /// 面包屑：("/", "sub", "b") 逐段可点。
+    var breadcrumbs: [(name: String, path: String)] {
+        guard currentPath != "/" else { return [("/", "/")] }
+        var result: [(String, String)] = [("/", "/")]
+        var prefix = ""
+        for part in currentPath.split(separator: "/") {
+            prefix += "/\(part)"
+            result.append((String(part), prefix))
+        }
+        return result
+    }
+
+    func refreshMounted() {
+        guard let bsd = bsdName else { mountedAt = []; return }
+        mountedAt = DiscReader.mountedVolumes(bsdName: bsd)
+    }
+
+    /// 首次进入 / 手动刷新：列 session（默认最新）并读其目录树。
+    func load() {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        statusLine = nil
+        refreshMounted()
+        let bsd = bsdName
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let target = try DiscReader.resolveTarget(bsdName: bsd)
+                let sessions = try DiscReader.sessions(target: target)
+                var entries: [DiscEntry] = []
+                if let session = DiscReader.defaultSessionIndex(in: sessions) {
+                    entries = try DiscReader.entries(target: target, session: session)
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.target = target
+                    self.sessions = sessions
+                    self.selectedSession = DiscReader.defaultSessionIndex(in: sessions)
+                    self.entries = entries
+                    self.currentPath = "/"
+                    self.selection = []
+                    self.busy = false
+                    if sessions.isEmpty {
+                        self.error = "盘上没有可读的 session（可能是空白盘或未解挂）"
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                }
+            }
+        }
+    }
+
+    /// 切换 session：重读该 session 的树。
+    func select(session: Int) {
+        guard !busy, let target else { return }
+        busy = true
+        error = nil
+        statusLine = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let entries = try DiscReader.entries(target: target, session: session)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.selectedSession = session
+                    self.entries = entries
+                    self.currentPath = "/"
+                    self.selection = []
+                    self.busy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                }
+            }
+        }
+    }
+
+    func enter(_ entry: DiscEntry) {
+        guard entry.isDirectory else { return }
+        currentPath = entry.path
+        selection = []
+    }
+
+    /// 解挂按钮：解挂成功后就地重读（macOS 约 1s 内可能自动重挂，读失败会如实报错）。
+    func unmount() {
+        guard let bsd = bsdName else { return }
+        busy = true
+        error = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try DiscReader.unmountDisk(bsdName: bsd)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.refreshMounted()
+                    self.load()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                }
+            }
+        }
+    }
+
+    /// 导出选中项：选本地目录 → 同构拷出。
+    func exportSelected() {
+        guard !selection.isEmpty, let target, let session = selectedSession, !busy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "导出到这里"
+        panel.message = "选择导出目标文件夹"
+        guard panel.runModal() == .OK, let dest = panel.urls.first else { return }
+        busy = true
+        error = nil
+        statusLine = nil
+        let items = selection.sorted()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try DiscReader.extract(target: target, session: session, items: items, to: dest.path)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.statusLine = "已导出 \(items.count) 项 → \(dest.path)"
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.busy = false
+                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                }
+            }
+        }
+    }
+
+    /// "2026.10.16.104241" → "2026-10-16 10:42"
+    func formatStamp(_ stamp: String?) -> String {
+        guard let stamp else { return "" }
+        let p = stamp.split(separator: ".")
+        guard p.count == 4, p[3].count == 6 else { return stamp }
+        let t = p[3]
+        let hh = t.prefix(2)
+        let mm = t.dropFirst(2).prefix(2)
+        return "\(p[0])-\(p[1])-\(p[2]) \(hh):\(mm)"
+    }
+
+    func sizeText(_ entry: DiscEntry) -> String {
+        entry.isDirectory ? "" : ByteCountFormatter.string(fromByteCount: entry.sizeBytes, countStyle: .file)
+    }
+}
+
+struct DiscBrowserView: View {
+    @StateObject private var model: DiscBrowserModel
+    let onClose: () -> Void
+
+    init(bsdName: String?, onClose: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: DiscBrowserModel(bsdName: bsdName))
+        self.onClose = onClose
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button("返回刻录") { onClose() }
+                Spacer()
+                if model.busy { ProgressView().controlSize(.small) }
+                Button("刷新") { model.load() }
+                    .disabled(model.busy && model.sessions.isEmpty)
+            }
+
+            if !model.xorrisoAvailable {
+                notice("读盘需要 xorriso（未安装）。安装命令：", mono: "brew install xorriso", copy: "brew install xorriso")
+            } else if let err = model.error {
+                notice(err, tint: .red)
+            } else if model.sessions.isEmpty {
+                VStack(spacing: 8) {
+                    if model.busy {
+                        ProgressView("正在读取光盘…")
+                    } else {
+                        Text("盘上没有可读的 session。").foregroundStyle(.secondary)
+                        Text("若盘刚刻过，试试「刷新」；macOS 只显示第一个 session，读到后续 session 需要先解挂。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Picker("session", selection: Binding(
+                    get: { model.selectedSession ?? model.sessions.last?.index ?? 0 },
+                    set: { model.select(session: $0) }
+                )) {
+                    ForEach(model.sessions, id: \.index) { s in
+                        Text("session \(s.index) · \(s.volumeId ?? "无卷标") · 扇区 \(s.startSector)\(s.sizeSectors.map { "（\($0)s）" } ?? "")")
+                            .tag(s.index)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(model.busy)
+
+                if !model.mountedAt.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                        Text("光盘已挂载为 \(model.mountedAt.joined(separator: "、"))；macOS 只显示第一个 session，读后续 session 前需要先解挂。")
+                            .font(.callout)
+                        Spacer()
+                        Button("解挂并重读") { model.unmount() }
+                            .disabled(model.busy)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                }
+
+                breadcrumb
+
+                List(selection: $model.selection) {
+                    if model.visibleEntries.isEmpty {
+                        Text("（空文件夹）").foregroundStyle(.secondary)
+                    }
+                    ForEach(model.visibleEntries, id: \.path) { entry in
+                        row(entry)
+                            .tag(entry.path)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                if entry.isDirectory {
+                                    model.enter(entry)
+                                } else {
+                                    model.selection = [entry.path]
+                                }
+                            }
+                    }
+                }
+                .frame(minHeight: 220)
+
+                HStack {
+                    Text("\(model.visibleEntries.count) 项 · 双击文件夹进入 · 可多选后导出")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let line = model.statusLine {
+                        Text(line).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button("导出选中项…") { model.exportSelected() }
+                        .disabled(model.selection.isEmpty || model.busy)
+                }
+            }
+
+            Text("盘上每个 session 都是一份完整快照，切换 session 看的就是那一刻的全部内容。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(minWidth: 560, minHeight: 420)
+        .onAppear { model.load() }
+    }
+
+    // MARK: - 局部构件
+
+    private func row(_ entry: DiscEntry) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: entry.isDirectory ? "folder" : "doc")
+                .foregroundStyle(entry.isDirectory ? Color.accentColor : Color.secondary)
+            Text(entry.name).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(model.sizeText(entry))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Text(model.formatStamp(entry.mtimeUTC))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
+    }
+
+    private var breadcrumb: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(model.breadcrumbs.enumerated()), id: \.offset) { idx, crumb in
+                if idx > 0 {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Button(crumb.name) {
+                    model.currentPath = crumb.path
+                    model.selection = []
+                }
+                .buttonStyle(.link)
+                .font(.callout)
+            }
+            Spacer()
+        }
+    }
+
+    private func notice(_ text: String, mono: String? = nil, copy: String? = nil, tint: Color = .secondary) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(tint)
+            if let mono {
+                Text(mono)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            if let copy {
+                Button("拷贝命令") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(copy, forType: .string)
+                }
+            }
+            Spacer()
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+    }
+}

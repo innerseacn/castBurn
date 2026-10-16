@@ -17,13 +17,18 @@ Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agent
 ## 常用命令
 
 ```bash
-swift build && swift run selftest   # 唯一验证链：编译 + 12 项纯函数断言（无需光驱，退出码 0/1）
+swift build && swift run selftest   # 唯一验证链：编译 + 52 项纯函数断言（无需光驱，退出码 0/1）
 swift run castburn                  # GUI（终端进程，SwiftUI WindowGroup）
 swift run castburn-probe devices    # 列出刻录设备与盘状态
 swift run castburn-probe caps       # 设备写能力键（CanWrite*/Strategy/Profile），判断框架/光驱支持什么
 swift run castburn-probe disc       # dump 盘上 session/track 布局
 swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
+swift run castburn-probe disc-tree [--indev <镜像|diskN>] [--session N] [--extract <盘内路径> <本地目录>]...
+                                    # 读盘：列 session/目录树/导出（xorriso；不 import 框架）
 ./experiments/rtb-multisession.sh   # 路线 B：cdrecord 首写+追刻（已按实测更新：-force/-fix/解挂竞态；--dummy 不省盘，省盘用 --image-only）
+./experiments/make-ms-fixture.sh    # 造 3-session 测试镜像 experiments/work/fixture-ms.iso（无需光驱）
+./experiments/run-gui-bundle.sh [KEY=VAL ...]  # dev harness：把 GUI 包成 .app 启动（GUI 自动化/截图必需，见踩坑 29）
+./scripts/package-app.sh            # 打包发布用 dist/castBurn.app（swift build -c release + 手工组装 + ad-hoc 签名）
 ```
 
 - 本机 CLT（Apple Swift 6.3.3）**没有** XCTest / swift-testing：无 Xcode.app，CLT 无对应 swiftmodule，`xcrun --find xctest` 失败 → 不建 `Tests/`、不建 testTarget，断言写进 `Sources/selftest/main.swift`。规格 `docs/specs/castburn-v1.md` 目录树里画的 `Tests/CastBurnEngineTests/` 不存在，以 selftest 为准。
@@ -50,10 +55,11 @@ swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
   - 实验② 空白盘首写 ✅（写入 + verify + Mac 端读回：挂载 `/Volumes/CASTBURN`，`cmp` 逐字节一致）
 - GUI 三处 bug 已修（burning 阶段 `percent = -1` 钳制、onDrop 时序、失败展示原始状态字典，详见 README「已知行为」）。
 - **路线 B（cdrecord）已接入 GUI**（2026-10-01）：引擎统一接口 `BurnRunning`（`Burner.swift`），两个后端 `BurnOperation`（CDBOW）/ `RouteBOperation`（`Sources/CastBurnEngine/RouteB.swift`）；GUI 加引擎选择器「自动 / CDBOW / cdrecord」，自动规则 = 可追刻盘或空白 DVD → cdrecord（框架会把 DVD 封死）、空白 CD → CDBOW。子进程用 `-waiti` + 自动解挂抢窗口，追刻后自动 `-fix`，**`abort()` 是空实现——任何情况下都不中断进程**。selftest 从 12 项增至 27 项（命令行组装 + 自动选择规则）。
+- **读盘浏览器（绕过 macOS 只挂首 session）已实现**（2026-10-16）：引擎 `Sources/CastBurnEngine/DiscReader.swift`（xorriso `-indev/-load session N/-find lsdl+show_time mus/-toc`，纯函数解析 + shell 风格引号反转义）、probe `disc-tree` 子命令、GUI `Sources/castburn/DiscBrowserView.swift`（主窗内切换：session 选择器缺省最新 / 面包屑 / 多选导出；有挂载卷时提示解挂并提供按钮）。测试基建：`experiments/make-ms-fixture.sh` 用 xorriso `-dev grow + -map` 造 3-session 镜像（每 session 一棵完整树）；`experiments/run-gui-bundle.sh` 把 GUI 包成 .app 启动（见踩坑 29）。selftest 27 → 52 项。
 
 ### 未完成（按优先级）
 
-1. **追刻（核心差异化能力）被卡**：写端已打通——框架封盘问题改由路线 B 解决（`cdrecord -multi` 保持 open，已接进 GUI）。剩下的是**读端**：macOS 对 write-once 盘多 session 固定挂第一个 session（E-C/E-D 实测，UDF 与 ISO9660 皆然）→ 追刻内容在本机不可见。两条待验证路径：
+1. **追刻（核心差异化能力）＝写端已通，读端已解（本机），跨平台待验**：写端——框架封盘问题改由路线 B 解决（`cdrecord -multi` 保持 open，已接进 GUI）。读端——**macOS 只挂首 session 这个事实不变**（E-C/E-D 实测，UDF 与 ISO9660 皆然），但**本工具自己读盘不依赖挂载**：xorriso 走 `-load session N` 直读后续 session（已实测），GUI 读盘浏览器 + probe `disc-tree` 都已接上（2026-10-16）。剩余两条路径：
    - A：排查框架密封行为（原 `github.com/ka3de2/CDBOW` 已 404；CDBOW=DiscRecording 代称、Apple 闭源，**没有源码可拉** → 只能靠 SDK 头文件 + `castburn-probe` 真机 dump + drutil 对照实验）
    - A 对 DVD 基本已判死：头文件确证 DVD 只有 DAO 策略、无 incremental 能力键（见「架构易错点」）；唯一残留机会是 CD-R（CDTAO 能否保持 open）。
    - B：换后备引擎 `cdrtools`——**写端已实测打通**：`cdrecord -multi` 首写后盘保持 `appendable`（4.51GB 可写），第 2 段加 `-force` + 写后 `-fix` 可连续追刻（实测到 4 个 session）。工具链 `cdrtools 3.02a09` + `dvd+rw-tools 7.1`（growisofs）+ `xorriso 1.5.8` 已装，脚本 `experiments/rtb-multisession.sh` 已按实测用法更新。
@@ -61,7 +67,7 @@ swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
    - **B 的未解风险（2026-09-30 已由实测升级为硬阻塞）**：write-once（DVD-R/CD-R）追刻的标准簿记是 UDF **VAT**，而 `mkisofs`、`xorriso` 都没找到 VAT 相关选项，`growisofs` man 自己写明「multi-session write-once DVD 可能只播第一个 session」。**实测确认：盘上 S1–S3 都写成功了，macOS 却只挂出 session 1 的文件**（`/Volumes/CASTBURN` = a.txt+sub/b.txt，设备大小 870.4KB = s1.iso）。即「写得进、读不出」——这是路线 B 当前最大阻塞，不是烧录问题。**E-D 已排除 ISO9660 退路**：纯 ISO9660 自包含合并树同样只挂第一个 session（见 E-D 结果）→ 不是 UDF/VAT 单独的问题，是 macOS 对 write-once DVD-R 多 session 的整体行为，且 `mount_cd9660` 不支持 `session=` 选项，后续 session 在 macOS 上既不可见也不可达。剩下两条待验证路径：CD-R（读端惯例不同，需 E-A/E-C on CD-R）与 Windows 可读（规格硬性项，需 Windows 机器）。
 2. Windows 端可读验收（规格硬性项；需 Windows 测试机）
 3. Windows 端可继续追刻验证（规格预期项，机器到位后补测）
-4. 打包：.xcodeproj / .app bundle（规格：打包阶段再做）
+4. 打包：~~.app bundle~~ 已做（2026-10-16：`./scripts/package-app.sh` → dist/castBurn.app，release + 手工 Info.plist + ad-hoc 签名，已验证双击启动；.xcodeproj 不做——本机无 Xcode，SPM 手工组装够用）
 5. ~~可选：再花一张空白盘复验密封行为~~ —— 头文件 + E-C 已判死框架 DVD 路线，不必再花盘复核
 
 ### 完成工作需要的前置条件
@@ -82,6 +88,7 @@ swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
 | E-B | 空白 **DVD-R**：复跑首写 | 复核踩坑 9（框架密封 100% 可复现） | 1 张 DVD-R | 被 E-C 覆盖（首写改用 cdrecord，框架密封已由头文件判死，不再花盘复核） |
 | E-C | 空白 **DVD-R**：`./experiments/rtb-multisession.sh auto <dir1> <dir2>` | 路线 B 能否在 DVD-R 上保持 open 并追刻成功 | 1 张 DVD-R | ✅ 写端通过 / ❌ 读端被 VAT 卡住（见下方 E-C 结果） |
 | E-D | ISO9660-only 自包含合并树追刻 | 读端是否改挂最后一个 session（决定退路可行性） | 1 张 DVD-R | ✅ 2026-09-30：**不改挂**（见下方 E-D 结果） |
+| E-E | 用读盘浏览器读 E-C/E-D 实验盘（`disc-tree` + GUI） | xorriso 经 USB 光驱读真盘的 session/目录/导出是否可用；GUI 解挂提示是否顺 | 0 张（旧实验盘） | 待做（2026-10-16 实现后；fixture 上已验证） |
 
 **E-0 结果（2026-09-30，光驱 hp CDDVDW GP60NB50 / USB external / 无盘）**：
 - `castburn-probe caps` 打出 `info[DRDeviceWriteCapabilitiesKey]`：CD 侧有 `CDTAO`/`CDSAO`/`CDRaw`=1，**DVD 侧只有 `DVDDAO`=1**（无 incremental/packet 能力键）→ 头文件推断被真机能力字典坐实。
@@ -91,7 +98,7 @@ swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
 **E-C 结果（2026-09-30，同一张 DVD-R，写到 4 个 session 用掉 134MB / 剩 4.49GB）**：
 - **写端 ✅**：`cdrecord -multi` 首写后 `Writability: appendable`（框架做不到）；追刻要 `-force`（坑 17）且写完必须 `-fix`（坑 18）；实测 S1–S3 连续追刻成功、`probe disc` 看到 4 个 session。
 - **读端 ❌**：三个 session 都写成功，`/Volumes/CASTBURN` 却只有 session 1 的 `a.txt`+`sub/b.txt`，`diskutil info` 的 Disk Size = 870.4KB（= s1.iso），内核节点只映射被选中的那一个 session → 裸读看不到后续 session（要 SCSI 级工具）。
-- **结论**：路线 B 是「写得进、读不出」，当前最大阻塞在读端 UDF VAT，不在烧录。
+- **结论**：路线 B 是「写得进、读不出」，最大阻塞在读端 UDF VAT，不在烧录。**2026-10-16 更新**：读端已由本工具自己的读盘浏览器解决（xorriso `-load session N` 直读，见「已完成」），macOS 挂载行为本身仍不变。
 
 **E-D 结果（2026-09-30，新空白 DVD-R，纯 ISO9660 两 session）**：
 - 写端复现 ✅：首写 `cdrecord -multi` → `appendable`；session 2 自包含合并树（a.txt+sub/b.txt+c.txt）用 `-waiti`（坑 15）一次写成，`-fix` 后盘仍 appendable（`第 3 个 session 待写 / 剩 4.5GB`）。
@@ -157,3 +164,12 @@ swift run castburn-probe burn <路径>... [--bsd diskN] [--no-verify]
 25. 恢复手段按有效性排序（实测）：**① 换一个 USB 口重插**（唯一有效的软件侧办法：新建一套 IOKit 对象，旧死对象被引用赖着不走但不影响新口）；② 弹盘重装媒体（只换媒体节点，救不了设备级卡死）；③ `sudo pkill -9 diskarbitrationd`（实测重启了也没用——卡在内核层，不是守护进程）；④ `sudo launchctl kickstart -k system/com.apple.diskarbitrationd` 被 SIP 拒（`150 Operation not permitted`）；⑤ 重启电脑（最干净的兜底）。
 26. **卡死的代价**：那次被中断的写入最终让盘变成 `Sessions: 1 / Space Free: 0 / Writability: 空`（已关闭），S2–S3 的 session 结构不再被报告 → **实验盘报废**。
     避免：真机实验**绝不中途杀 cdrecord**；写入起不来就先解挂重试，写到一半就让它跑完；失败也不要用 kill 循环硬试，宁可放弃这张盘。
+
+**CLT / GUI（2026-10-16 实测）：**
+
+28. **本机 CLT 环境没有 SwiftUI 宏插件（`SwiftUIMacros`）：`@State` / `@FocusState` 等宏属性一编译就报 `external macro implementation type 'SwiftUIMacros.*' could not be found`**（干净构建也复现；同仓 `@StateObject` 正常——它不是宏）。仓库历史代码只用 `@StateObject` 不是巧合。
+    避免：GUI 状态一律放 `ObservableObject`（`@Published` + `@StateObject`），别用 `@State` 家族；遇到这个报错先怀疑宏属性，别怀疑编译器缓存。
+29. GUI 自动化/截图需要把裸二进制包成 .app：SPM 直接跑出来的进程是 `ApplicationType=BackgroundOnly`、无 bundle id，`orca computer` 看不到窗口。用 `experiments/run-gui-bundle.sh [KEY=VAL ...]` 启动（LSEnvironment 传环境变量，`open` 本身不传）。
+    - 开发钩子：`CASTBURN_INDEV=<镜像|设备路径>` 让主界面放行「浏览光盘内容…」（不看真实盘状态，路径必须绝对——GUI 的 cwd 是 `/`）；`CASTBURN_OPEN_BROWSER=1` 启动直接进浏览器（无输入截图用）。
+    - `orca computer` 的窗口定位对跨 Space / 非标准窗口不稳定（`window_not_found` 时 `get-app-state --restore-window` 能看到、click 仍可能找不到）；合成 CGEvent 点击在未授予辅助功能权限的进程里会静默丢弃——**别硬试，改用「env 钩子 + `screencapture -l <窗口id>` 截图」验证渲染**（窗口 id 用自写 CGWindowList 工具取，全屏截图可能落到别的 Space）。
+    - 用户在用机器时不要盲发合成点击（可能点进用户窗口）。

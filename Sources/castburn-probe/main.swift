@@ -15,6 +15,9 @@ func usage() {
       devices                 列出所有刻录设备及盘状态
       caps [bsd]              打印设备写能力键（CanWrite*/Strategy/Profile）
       disc [bsd]              dump 盘上 session/track 布局（实验①：读 multi-session 布局）
+      disc-tree [--indev <路径|diskN>] [--session N] [--extract <盘内路径> <本地目录>]...
+                              读盘：列 session、列任意 session 的目录树（xorriso），可导出选中项
+                              缺省 --indev = 第一个光驱；缺省 session = 最新
       tray <close|eject> [bsd] 软件开关托盘（等价重新插盘，让光驱刷新盘结构缓存）
       burn <路径>...           写入 UDF session（实验②空白盘首写 / 实验③追刻）
         --bsd <diskN>         指定设备（缺省第一个设备）
@@ -188,6 +191,53 @@ case "layout":
     }
     print("构建的 track 属性（将写入的 packet size 等）:")
     dumpCDBOW(track.properties() ?? [:])
+
+case "disc-tree":
+    var rest = Array(args.dropFirst())
+    let indev = flagValue("--indev", in: rest)
+    let sessionArg = flagValue("--session", in: rest).flatMap(Int.init)
+    // --extract <盘内路径> <本地目标目录>，可重复
+    var extracts: [(String, String)] = []
+    while let i = rest.firstIndex(of: "--extract") {
+        guard rest.count > i + 2 else {
+            print("错误：--extract 需要两个参数：<盘内路径> <本地目标目录>")
+            exit(2)
+        }
+        extracts.append((rest[i + 1], rest[i + 2]))
+        rest.removeSubrange(i...(i + 2))
+    }
+    do {
+        let target = try DiscReader.resolveTarget(bsdName: indev)
+        print("目标: \(target)")
+        let sessions = try DiscReader.sessions(target: target)
+        guard !sessions.isEmpty else {
+            print("错误：盘上没有可读的 session（空白盘？）")
+            exit(1)
+        }
+        print("共 \(sessions.count) 个 session:")
+        for s in sessions {
+            print("  \(s)\(s.index == DiscReader.defaultSessionIndex(in: sessions) ? "  ← 缺省" : "")")
+        }
+        guard let session = sessionArg ?? DiscReader.defaultSessionIndex(in: sessions) else {
+            print("错误：无法确定要读的 session")
+            exit(1)
+        }
+        let entries = try DiscReader.entries(target: target, session: session)
+        print("session \(session) 目录树（\(entries.count) 项）:")
+        for e in entries {
+            let kind = e.isDirectory ? "d" : "-"
+            let size = e.isDirectory ? "" : ByteCountFormatter.string(fromByteCount: e.sizeBytes, countStyle: .file)
+            print("  \(kind)  \(size.padding(toLength: 10, withPad: " ", startingAt: 0))  \(e.mtimeUTC ?? "?")  \(e.path)")
+        }
+        for (item, dest) in extracts {
+            print("导出 \(item) → \(dest) …")
+            try DiscReader.extract(target: target, session: session, items: [item], to: dest)
+            print("  ✅ 完成")
+        }
+    } catch {
+        print("错误：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+        exit(1)
+    }
 
 
 case "burn":

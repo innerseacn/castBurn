@@ -23,11 +23,17 @@ final class AppModel: ObservableObject {
     /// 本次实际使用的引擎（展示在底部），nil = 还没烧过
     @Published var activeEngine: String?
     @Published var engineChoice: EngineChoice = .auto
+    /// 是否显示读盘浏览器（本环境 CLT 缺 SwiftUIMacros 插件，@State 编译不过，状态统一放 ObservableObject）
+    @Published var showBrowser = false
 
     private var pollTimer: Timer?
 
     init() {
         refreshDevices()
+        // 开发钩子：直接进读盘浏览器（配合 CASTBURN_INDEV 做无输入 UI 验证/截图）
+        if ProcessInfo.processInfo.environment["CASTBURN_OPEN_BROWSER"] != nil {
+            showBrowser = true
+        }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.tick()
         }
@@ -138,7 +144,24 @@ enum EngineChoice: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @StateObject private var model = AppModel()
 
+    /// 有 session 的盘（可追刻 / 已关闭）才值得浏览。
+    /// 开发钩子：CASTBURN_INDEV（见 DiscReader.resolveTarget）设置时也放行，方便对着 fixture 调 UI。
+    private var canBrowse: Bool {
+        model.discStatus.kind == .appendable || model.discStatus.kind == .sealed
+            || ProcessInfo.processInfo.environment["CASTBURN_INDEV"] != nil
+    }
+
     var body: some View {
+        if model.showBrowser {
+            DiscBrowserView(bsdName: model.selectedBsd) {
+                model.showBrowser = false
+            }
+        } else {
+            burnView
+        }
+    }
+
+    private var burnView: some View {
         VStack(spacing: 16) {
             if model.devices.count > 1 {
                 Picker("设备", selection: Binding(
@@ -160,6 +183,14 @@ struct ContentView: View {
             .disabled(model.burn != nil)
 
             StatusCard(status: model.discStatus)
+
+            if canBrowse {
+                HStack {
+                    Spacer()
+                    Button("浏览光盘内容…") { model.showBrowser = true }
+                        .disabled(model.canBurn)
+                }
+            }
 
             DropZone(
                 files: model.pendingFiles,

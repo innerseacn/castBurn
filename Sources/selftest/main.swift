@@ -89,6 +89,76 @@ check("追刻加 -force", RouteB.burnArgs(image: "/x.iso", append: true).contain
 check("首写无需 -fix", RouteB.fixArgs(append: false) == nil)
 check("追刻须 -waiti -force -fix", RouteB.fixArgs(append: true) == ["-waiti", "-force", "-fix"])
 
+// ── DiscReader：读盘（xorriso）解析与命令行组装 ──────────────
+// 样例文本均为 xorriso 1.5.8 真机输出（fixture: experiments/make-ms-fixture.sh）。
+
+let tocSample = """
+Media summary: 3 sessions, 81 data blocks, 162k data, 589g free
+ISO session  :   1 ,        32 ,        26s , FIXTURE
+ISO session  :   2 ,        64 ,        27s , FIXTURE
+ISO session  :   3 ,        96 ,        28s , FIXTURE
+Media summary: 3 sessions, 81 data blocks, 162k data, 589g free
+"""
+let sessions = DiscReader.parseTOC(tocSample)
+check("parseTOC 出 3 个 session", sessions.count == 3)
+check("parseTOC 序号/起始扇区",
+      sessions.map(\.index) == [1, 2, 3] && sessions.map(\.startSector) == [32, 64, 96])
+check("parseTOC 扇区数与卷标",
+      sessions.map(\.sizeSectors) == [26, 27, 28] && sessions.allSatisfy { $0.volumeId == "FIXTURE" })
+check("缺省 session = 最新", DiscReader.defaultSessionIndex(in: sessions) == 3)
+check("空 session 列表 → nil", DiscReader.defaultSessionIndex(in: []) == nil)
+
+let tocNoVolid = "ISO session  :   1 ,        32 ,        26s ,\n"
+check("parseTOC 空卷标 → nil", DiscReader.parseTOC(tocNoVolid).first?.volumeId == nil)
+
+// xorriso 数字段前的多空格 + 引号转义（名字里的单引号 → '"'"'）
+let lsdlSample = """
+drwxr-xr-x    1 0        0               0 Oct 16 18:46 '/'
+-rw-r--r--    1 501      20             12 Oct 16 18:46 '/a.txt'
+-rw-r--r--    1 501      20             16 Oct 16 18:46 '/it'"'"'s.txt'
+drwxr-xr-x    1 501      20              0 Oct 16 18:46 '/sub'
+-rw-r--r--    1 501      20             12 Oct 16 18:46 '/sub/b.txt'
+-rw-r--r--    1 501      20             16 Oct 16 18:46 '/weird name.txt'
+-rw-r--r--    1 501      20         123456 Oct 16  2025 '/old.txt'
+"""
+let timesSample = """
+2026.10.16.104625  '/'
+2026.10.16.104625  '/a.txt'
+2026.10.16.104625  '/it'"'"'s.txt'
+2026.10.16.104625  '/weird name.txt'
+"""
+let entries = DiscReader.mergeEntries(lsdlOutput: lsdlSample, timesOutput: timesSample)
+check("mergeEntries 7 项", entries.count == 7)
+check("根在最前", entries.first?.path == "/")
+check("目录标记", entries.first(where: { $0.path == "/sub" })?.isDirectory == true)
+check("含空格名字与大小", entries.first(where: { $0.path == "/weird name.txt" })?.sizeBytes == 16)
+check("单引号名字反转义", entries.first(where: { $0.path == "/it's.txt" })?.sizeBytes == 16)
+check("带年份的 ls 日期也被接受", entries.first(where: { $0.path == "/old.txt" })?.sizeBytes == 123456)
+check("mtime 与路径对齐", entries.first(where: { $0.path == "/a.txt" })?.mtimeUTC == "2026.10.16.104625")
+check("无 mtime 的文件为 nil", entries.first(where: { $0.path == "/sub/b.txt" })?.mtimeUTC == nil)
+
+check("shellUnquote 常规", DiscReader.shellUnquote("'/plain'") == "/plain")
+check("shellUnquote 空格", DiscReader.shellUnquote("'/a b'") == "/a b")
+check("shellUnquote 单引号转义", DiscReader.shellUnquote("'/it'\"'\"'s.txt'") == "/it's.txt")
+
+let e = DiscEntry(path: "/sub/b.txt", isDirectory: false, sizeBytes: 1)
+check("DiscEntry.name/parent", e.name == "b.txt" && e.parent == "/sub")
+check("DiscEntry 根无 parent", DiscEntry(path: "/", isDirectory: true, sizeBytes: 0).parent == nil)
+
+check("tocArgs", DiscReader.tocArgs(target: "/dev/disk4") == ["-indev", "/dev/disk4", "-toc"])
+let treeArgs = DiscReader.treeArgs(target: "/dev/disk4", session: 2)
+check("treeArgs 含 -load session 2", treeArgs.prefix(5) == ["-indev", "/dev/disk4", "-load", "session", "2"])
+check("treeArgs 同跑 lsdl 与 show_time mus",
+      treeArgs.contains("lsdl") && treeArgs.contains("show_time") && treeArgs.contains("mus"))
+
+let exArgs = DiscReader.extractArgs(target: "/dev/disk4", session: 2, items: ["/a.txt", "/sub"], dest: "/tmp/d")
+check("extractArgs 允许覆盖", exArgs.prefix(2) == ["-osirrox", "on:o_excl_off"])
+check("extractArgs 保结构（dest+盘内路径）",
+      exArgs.suffix(6) == ["-extract", "/a.txt", "/tmp/d/a.txt", "-extract", "/sub", "/tmp/d/sub"])
+
+check("服务在线判定（xorrisoPath 与 available 一致）",
+      (DiscReader.xorrisoPath != nil) == DiscReader.available)
+
 // ── RouteB：自动引擎选择 ─────────────────────────────────────
 
 check("工具缺失 → 不用路线 B",

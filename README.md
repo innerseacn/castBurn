@@ -10,9 +10,26 @@
 ```bash
 swift build                       # 构建
 swift run castburn                  # 运行 GUI（终端进程，SwiftUI WindowGroup）
-swift run selftest                # 自测（纯函数断言，无需光驱，退出码 0/1）
-swift run castburn-probe          # 诊断 CLI：探测光驱与盘状态（调试用）
+swift run selftest                # 自测（52 项纯函数断言，无需光驱，退出码 0/1）
+swift run castburn-probe devices  # 探测光驱与盘状态（调试用）
+./scripts/package-app.sh          # 打包 dist/castBurn.app（release + ad-hoc 签名，可双击运行）
 ```
+
+## 读盘（绕过 macOS「只挂第一个 session」）
+
+write-once 盘追刻后 macOS 只挂出第一个 session（`docs/research/multi-session-udf-macos.md`），
+所以读后续 session 走 `xorriso`（不解挂被挂载卷时读不出，GUI 会提示解挂）：
+
+```bash
+swift run castburn-probe disc-tree                      # 列 session + 最新 session 目录树
+swift run castburn-probe disc-tree --session 2          # 看指定 session
+swift run castburn-probe disc-tree --extract /sub /tmp  # 导出盘内路径（保留目录结构）
+experiments/make-ms-fixture.sh                          # 造一个 3-session 的测试镜像（无需光驱）
+```
+
+GUI 里「浏览光盘内容…」打开读盘浏览器：session 切换器（缺省最新）、面包屑路径、
+多选导出；开发钩子 `CASTBURN_INDEV=<镜像|设备>` 可对着 fixture 调 UI
+（`experiments/run-gui-bundle.sh CASTBURN_INDEV=... CASTBURN_OPEN_BROWSER=1`）。
 
 ## 已知行为（真机实测，HL-DT-ST GT33N + open multi-session DVD）
 

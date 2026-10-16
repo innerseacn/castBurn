@@ -33,6 +33,10 @@ public enum EngineError: LocalizedError {
     case routeBToolsMissing
     /// 路线 B：盘状态声称可追刻，但读不到下一 session 起始扇区
     case nextSessionUnknown
+    /// 读盘：找不到 xorriso
+    case xorrisoMissing
+    /// 读盘：xorriso 读取失败（附输出尾部）
+    case discReadFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -58,6 +62,10 @@ public enum EngineError: LocalizedError {
             return "未找到 cdrecord / mkisofs（请先 brew install cdrtools）"
         case .nextSessionUnknown:
             return "无法确定下一个 session 的起始位置（盘状态异常，可尝试重新插拔光盘）"
+        case .xorrisoMissing:
+            return "未找到 xorriso（读盘需要它，请先 brew install xorriso）"
+        case .discReadFailed(let detail):
+            return "读盘失败: \(detail)"
         }
     }
 }
