@@ -18,6 +18,8 @@ func usage() {
       disc-tree [--indev <路径|diskN>] [--session N] [--extract <盘内路径> <本地目录>]...
                               读盘：列 session、列任意 session 的目录树（xorriso），可导出选中项
                               缺省 --indev = 第一个光驱；缺省 session = 最新
+                              设备目标先经 readcd dump 成临时镜像（brew xorriso 不认驱动器）
+      devaddr                诊断：列出设备 → 派生的 cdrecord/readcd 的 dev= 地址 + INQUIRY
       tray <close|eject> [bsd] 软件开关托盘（等价重新插盘，让光驱刷新盘结构缓存）
       burn <路径>...           写入 UDF session（实验②空白盘首写 / 实验③追刻）
         --bsd <diskN>         指定设备（缺省第一个设备）
@@ -207,7 +209,15 @@ case "disc-tree":
         rest.removeSubrange(i...(i + 2))
     }
     do {
-        let target = try DiscReader.resolveTarget(bsdName: indev)
+        var lastPercent = -1
+        let target = try DiscReader.prepareReadTarget(indev) { p in
+            let percent = Int(p * 100)
+            if percent != lastPercent {
+                lastPercent = percent
+                FileHandle.standardError.write("\r正在读取光盘数据（首次需生成临时镜像）… \(percent)%".data(using: .utf8)!)
+            }
+        }
+        if lastPercent >= 0 { FileHandle.standardError.write("\n".data(using: .utf8)!) }
         print("目标: \(target)")
         let sessions = try DiscReader.sessions(target: target)
         guard !sessions.isEmpty else {
@@ -239,6 +249,31 @@ case "disc-tree":
         exit(1)
     }
 
+
+case "devaddr":
+    let devices = DiscProbe.devices()
+    guard !devices.isEmpty else {
+        print("未检测到刻录设备")
+        exit(1)
+    }
+    for d in devices {
+        print("设备: \(d.displayName)  节点: /dev/\(d.bsdName ?? "?")")
+        do {
+            let address = try DiscImage.address(forDisplayName: d.displayName, bsdName: d.bsdName)
+            print("  scg 地址: dev=\(address)")
+            if let cdrecord = RouteB.tool("cdrecord") {
+                let r = try DiscImage.runCaptured(cdrecord, ["dev=\(address)", "-inq"])
+                print("  cdrecord -inq 退出码 \(r.status):")
+                for line in r.output.split(separator: "\n").prefix(8) {
+                    print("    \(line)")
+                }
+            } else {
+                print("  （未找到 cdrecord，跳过 INQUIRY）")
+            }
+        } catch {
+            print("  派生失败：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+        }
+    }
 
 case "burn":
     let rest = Array(args.dropFirst())

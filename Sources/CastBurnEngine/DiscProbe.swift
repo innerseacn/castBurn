@@ -152,7 +152,8 @@ public enum DiscProbe {
                 sessionFormat: sessionFormatName(d[sessionFormatKey]),
                 startAddress: (d[trackStartAddressKey] as? NSNumber).map { String($0.int64Value) },
                 lengthSectors: (d[trackLengthKey] as? NSNumber).map { Int64($0.uint32Value) },
-                packetSize: (d[blockSizeKey] as? NSNumber).map { Int($0.intValue) } ?? 2048
+                packetSize: (d[blockSizeKey] as? NSNumber).map { Int($0.intValue) } ?? 2048,
+                isEmpty: (d[isEmptyTrackKey] as? NSNumber)?.boolValue ?? false
             )
         }
     }
@@ -175,4 +176,6 @@ public enum DiscProbe {
     private static let isAppendableKey = DRDeviceMediaIsAppendableKey
     private static let mediaTypeKey = DRDeviceMediaTypeKey
     private static let blockSizeKey = DRBlockSizeKey
+    /// `DRTrackIsEmptyKey`（`DRCoreDevice.h`）：写盘上预留未写的空 track，长度是「剩余容量」而非真实数据。
+    private static let isEmptyTrackKey = DRTrackIsEmptyKey
 }

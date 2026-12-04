@@ -23,6 +23,8 @@ final class DiscBrowserModel: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var statusLine: String?
+    /// 设备模式：readcd 转临时镜像的进度（0…1）；nil = 非 dump 阶段（镜像目标直读）。
+    @Published var readPercent: Double?
 
     let bsdName: String?
     private var target: String?
@@ -66,11 +68,15 @@ final class DiscBrowserModel: ObservableObject {
         busy = true
         error = nil
         statusLine = nil
+        readPercent = nil
         refreshMounted()
         let bsd = bsdName
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let target = try DiscReader.resolveTarget(bsdName: bsd)
+                // 设备盘先经 readcd 转临时镜像（brew xorriso 无 MMC 后端，见 DiscImage.swift）
+                let target = try DiscReader.prepareReadTarget(bsd) { p in
+                    DispatchQueue.main.async { self?.readPercent = p }
+                }
                 let sessions = try DiscReader.sessions(target: target)
                 var entries: [DiscEntry] = []
                 if let session = DiscReader.defaultSessionIndex(in: sessions) {
@@ -85,6 +91,7 @@ final class DiscBrowserModel: ObservableObject {
                     self.currentPath = "/"
                     self.selection = []
                     self.busy = false
+                    self.readPercent = nil
                     if sessions.isEmpty {
                         self.error = "盘上没有可读的 session（可能是空白盘或未解挂）"
                     }
@@ -93,6 +100,7 @@ final class DiscBrowserModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.busy = false
+                    self.readPercent = nil
                     self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 }
             }
@@ -218,7 +226,15 @@ struct DiscBrowserView: View {
             HStack {
                 Button("返回刻录") { onClose() }
                 Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
+                if model.busy {
+                    ProgressView().controlSize(.small)
+                    if let p = model.readPercent {
+                        Text("读取中 \(Int(p * 100))%")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Button("刷新") { model.load() }
                     .disabled(model.busy && model.sessions.isEmpty)
             }
@@ -230,10 +246,18 @@ struct DiscBrowserView: View {
             } else if model.sessions.isEmpty {
                 VStack(spacing: 8) {
                     if model.busy {
-                        ProgressView("正在读取光盘…")
+                        if let p = model.readPercent {
+                            ProgressView(value: p)
+                                .frame(width: 260)
+                            Text("正在读取光盘数据（首次需生成临时镜像）… \(Int(p * 100))%")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ProgressView("正在读取光盘…")
+                        }
                     } else {
                         Text("盘上没有可读的 session。").foregroundStyle(.secondary)
-                        Text("若盘刚刻过，试试「刷新」；macOS 只显示第一个 session，读到后续 session 需要先解挂。")
+                        Text("若盘刚刻过，试试「刷新」；读取需要独占驱动器，失败时会自动解挂并重读。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

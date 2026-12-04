@@ -94,6 +94,21 @@ public struct TrackInfo: Equatable, Sendable, CustomStringConvertible {
     public let startAddress: String?
     public let lengthSectors: Int64?
     public let packetSize: Int
+    /// CDBOW 的 `DRTrackIsEmptyKey`：写盘上「预留但没写」的空 track 必须剔除，
+    /// 否则其 lengthSectors = 剩余可写块数，start+len 会算出整盘容量（2026-10-19 实测）。
+    public let isEmpty: Bool
+
+    public init(sessionNumber: Int, trackNumber: Int, trackType: String, sessionFormat: String,
+                startAddress: String?, lengthSectors: Int64?, packetSize: Int, isEmpty: Bool = false) {
+        self.sessionNumber = sessionNumber
+        self.trackNumber = trackNumber
+        self.trackType = trackType
+        self.sessionFormat = sessionFormat
+        self.startAddress = startAddress
+        self.lengthSectors = lengthSectors
+        self.packetSize = packetSize
+        self.isEmpty = isEmpty
+    }
 
     public var description: String {
         "S\(sessionNumber)T\(trackNumber) \(sessionFormat) \(trackType) start=\(startAddress ?? "?") len=\(lengthSectors.map(String.init) ?? "?")"

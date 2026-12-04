@@ -10,26 +10,40 @@
 ```bash
 swift build                       # 构建
 swift run castburn                  # 运行 GUI（终端进程，SwiftUI WindowGroup）
-swift run selftest                # 自测（52 项纯函数断言，无需光驱，退出码 0/1）
+swift run selftest                # 自测（78 项纯函数断言，无需光驱，退出码 0/1）
 swift run castburn-probe devices  # 探测光驱与盘状态（调试用）
 ./scripts/package-app.sh          # 打包 dist/castBurn.app（release + ad-hoc 签名，可双击运行）
 ```
 
 ## 读盘（绕过 macOS「只挂第一个 session」）
 
-write-once 盘追刻后 macOS 只挂出第一个 session（`docs/research/multi-session-udf-macos.md`），
-所以读后续 session 走 `xorriso`（不解挂被挂载卷时读不出，GUI 会提示解挂）：
+write-once 盘追刻后 macOS 只挂出第一个 session（`docs/research/multi-session-udf-macos.md`）。
+
+读真盘的传输链：**`readcd` dump 已用区 → 临时镜像 → `xorriso` 读镜像**。
+原因（2026-10-17 实测）：Homebrew 的 xorriso 在 macOS 是 sg-dummy 编译（libburn 无 Darwin MMC
+后端，`xorriso -devices`：`No MMC transport adapter is present`），且 `/dev/diskN` 普通用户不可读；
+readcd 走 IOKit 用户权限即可。临时镜像在 `~/Library/Caches/dev.castburn/`
+（按盘 + 已用长度缓存，追刻后会重建）。也可直接对镜像文件读（fixture/导出件），不需要驱动器：
 
 ```bash
-swift run castburn-probe disc-tree                      # 列 session + 最新 session 目录树
+swift run castburn-probe disc-tree                      # 列 session + 最新 session 目录树（设备先 dump）
 swift run castburn-probe disc-tree --session 2          # 看指定 session
 swift run castburn-probe disc-tree --extract /sub /tmp  # 导出盘内路径（保留目录结构）
+swift run castburn-probe disc-tree --indev x.iso         # 直接读镜像文件
+swift run castburn-probe devaddr                         # 诊断：dev= 地址派生 + INQUIRY
 experiments/make-ms-fixture.sh                          # 造一个 3-session 的测试镜像（无需光驱）
 ```
 
 GUI 里「浏览光盘内容…」打开读盘浏览器：session 切换器（缺省最新）、面包屑路径、
-多选导出；开发钩子 `CASTBURN_INDEV=<镜像|设备>` 可对着 fixture 调 UI
+多选导出、dump 进度；有挂载卷时提示解挂，读取失败会自动解挂并重试一次；
+开发钩子 `CASTBURN_INDEV=<镜像|设备>` 可对着 fixture 调 UI
 （`experiments/run-gui-bundle.sh CASTBURN_INDEV=... CASTBURN_OPEN_BROWSER=1`）。
+
+**真机验收（2026-10-19）**：真刻录盘（DVD-R，xorriso 写入，1 个数据 session / 3 个 xlsx / 371MB）——
+`readcd` dump 190112 扇区（371MB）→ `disc-tree` 列出 session 1 三文件（大小/时间正确）→
+GUI 浏览器同样列出 → 导出选中项到 `~/Documents`，导出件 `unzip -t` 无错。
+两个曾导致读盘失败的坑已修：设备路径不再被当成镜像文件直接交给 xorriso；
+写盘上「预留未写」的空 track 不再被算进已用长度（否则会要求读完 4.71GB 而失败）。
 
 ## 已知行为（真机实测，HL-DT-ST GT33N + open multi-session DVD）
 

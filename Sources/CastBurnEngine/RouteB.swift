@@ -62,19 +62,21 @@ public enum RouteB {
     }
 
     /// cdrecord 写入参数。
+    /// - `dev=`：**必给**——macOS 的 schily 工具没有 bus scan，缺省去试 IOBDServices/15 必失败
+    ///   （2026-10-17 实测），地址由 `DiscImage.address` 派生
     /// - `-waiti`：先阻塞等 stdin，让「解挂 → 打开 SCSI」顺序可控（坑 15）
     /// - `-multi`：首写保持盘 open（路线 B 的核心能力）
     /// - `-force`：追刻时跳过 drv_dvd.c 已知的 rzone size 归零 bug（坑 17）
-    public static func burnArgs(image: String, append: Bool) -> [String] {
-        var args = ["-waiti", "-multi"]
+    public static func burnArgs(device: String, image: String, append: Bool) -> [String] {
+        var args = ["dev=\(device)", "-waiti", "-multi"]
         if append { args += ["-force"] }
         args += ["-data", image]
         return args
     }
 
     /// 追刻后固化 session 结构；首写由 cdrecord 自动 fixate，无需显式 -fix（坑 18）。
-    public static func fixArgs(append: Bool) -> [String]? {
-        append ? ["-waiti", "-force", "-fix"] : nil
+    public static func fixArgs(device: String, append: Bool) -> [String]? {
+        append ? ["dev=\(device)", "-waiti", "-force", "-fix"] : nil
     }
 
     /// GUI「自动」引擎选择：可追刻的盘 / 空白 DVD 用路线 B（框架会把 DVD 封死，之后无法追刻）。
@@ -106,7 +108,9 @@ public enum RouteB {
     /// 用路线 B 写（追刻）一个 session。
     ///
     /// 返回即开始后台执行；用 `poll()` / `progress` 观察。
-    public static func start(files: [URL], bsdName: String?, status: DiscStatus) throws -> RouteBOperation {
+    /// `displayName` 用于派生 `dev=` 地址（多光驱时按 INQUIRY 名匹配）。
+    public static func start(files: [URL], bsdName: String?, displayName: String? = nil,
+                             status: DiscStatus) throws -> RouteBOperation {
         guard !files.isEmpty else { throw EngineError.mediaBlank(filesToWrite: 0) }
         guard let mkisofs = tool("mkisofs"), let cdrecord = tool("cdrecord") else {
             throw EngineError.routeBToolsMissing
@@ -119,8 +123,10 @@ public enum RouteB {
             }
             next = start
         }
+        let deviceAddress = try DiscImage.address(forDisplayName: displayName, bsdName: bsdName)
         return RouteBOperation(files: files,
                                bsdName: bsdName,
+                               deviceAddress: deviceAddress,
                                append: append,
                                nextSessionStart: next,
                                mkisofs: mkisofs,
@@ -129,9 +135,9 @@ public enum RouteB {
 
     // MARK: - 子进程执行（不做任何超时杀进程）
 
-    struct RunResult {
-        let status: Int32
-        let output: String
+    public struct RunResult {
+        public let status: Int32
+        public let output: String
     }
 
     /// 普通捕获式运行（mkisofs 用）。
@@ -206,6 +212,7 @@ public final class RouteBOperation: BurnRunning {
 
     private let files: [URL]
     private let bsdName: String?
+    private let deviceAddress: String
     private let append: Bool
     private let nextSessionStart: Int?
     private let mkisofs: String
@@ -226,10 +233,11 @@ public final class RouteBOperation: BurnRunning {
         }
     }
 
-    init(files: [URL], bsdName: String?, append: Bool, nextSessionStart: Int?,
+    init(files: [URL], bsdName: String?, deviceAddress: String, append: Bool, nextSessionStart: Int?,
          mkisofs: String, cdrecord: String) {
         self.files = files
         self.bsdName = bsdName
+        self.deviceAddress = deviceAddress
         self.append = append
         self.nextSessionStart = nextSessionStart
         self.mkisofs = mkisofs
@@ -292,7 +300,7 @@ public final class RouteBOperation: BurnRunning {
             }
 
             set(.burning)
-            let burnArgs = RouteB.burnArgs(image: iso.path, append: append)
+            let burnArgs = RouteB.burnArgs(device: deviceAddress, image: iso.path, append: append)
             log("$ cdrecord \(burnArgs.joined(separator: " "))\n")
             let burn = try RouteB.waitiRun(cdrecord, burnArgs, unmountNode: node)
             log(burn.output)
@@ -300,7 +308,7 @@ public final class RouteBOperation: BurnRunning {
                 throw EngineError.burnFailed("cdrecord 写入失败\n" + RouteB.tail(burn.output))
             }
 
-            if let fixArgs = RouteB.fixArgs(append: append) {
+            if let fixArgs = RouteB.fixArgs(device: deviceAddress, append: append) {
                 log("$ cdrecord \(fixArgs.joined(separator: " "))\n")
                 let fix = try RouteB.waitiRun(cdrecord, fixArgs, unmountNode: node)
                 log(fix.output)

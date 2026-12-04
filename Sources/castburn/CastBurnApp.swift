@@ -111,6 +111,7 @@ final class AppModel: ObservableObject {
             if useRouteB {
                 let op = try RouteB.start(files: pendingFiles,
                                           bsdName: info.bsdName,
+                                          displayName: info.displayName,
                                           status: info.status)
                 burn = op
                 activeEngine = "cdrecord"

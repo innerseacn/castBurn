@@ -80,14 +80,16 @@ check("-o 位于文件列表之前", img.firstIndex(of: "-o")! < img.count - 1)
 let imgAppend = RouteB.imageArgs(files: ["/a"], output: "/x.iso", nextSessionStart: 93952)
 check("追刻 -C 0,93952", imgAppend[imgAppend.firstIndex(of: "-C")! + 1] == "0,93952")
 
-let burnFirst = RouteB.burnArgs(image: "/x.iso", append: false)
-check("首写含 -waiti -multi -data",
-      burnFirst.contains("-waiti") && burnFirst.contains("-multi") && burnFirst.contains("-data"))
+let burnFirst = RouteB.burnArgs(device: "IODVDServices/0", image: "/x.iso", append: false)
+check("首写含 dev= -waiti -multi -data",
+      burnFirst.first == "dev=IODVDServices/0" && burnFirst.contains("-waiti")
+          && burnFirst.contains("-multi") && burnFirst.contains("-data"))
 check("首写不带 -force", !burnFirst.contains("-force"))
-check("追刻加 -force", RouteB.burnArgs(image: "/x.iso", append: true).contains("-force"))
+check("追刻加 -force", RouteB.burnArgs(device: "IODVDServices/0", image: "/x.iso", append: true).contains("-force"))
 
-check("首写无需 -fix", RouteB.fixArgs(append: false) == nil)
-check("追刻须 -waiti -force -fix", RouteB.fixArgs(append: true) == ["-waiti", "-force", "-fix"])
+check("首写无需 -fix", RouteB.fixArgs(device: "IODVDServices/0", append: false) == nil)
+check("追刻须 dev= -waiti -force -fix",
+      RouteB.fixArgs(device: "IODVDServices/0", append: true) == ["dev=IODVDServices/0", "-waiti", "-force", "-fix"])
 
 // ── DiscReader：读盘（xorriso）解析与命令行组装 ──────────────
 // 样例文本均为 xorriso 1.5.8 真机输出（fixture: experiments/make-ms-fixture.sh）。
@@ -159,6 +161,93 @@ check("extractArgs 保结构（dest+盘内路径）",
 check("服务在线判定（xorrisoPath 与 available 一致）",
       (DiscReader.xorrisoPath != nil) == DiscReader.available)
 
+// 设备名判定必须先于「路径存在」：/dev/rdisk4 是真实节点，按文件放行会把设备直接交给
+// xorriso（sg-dummy 编译 → "not MMC and -drive_class 'caution' '/dev'"）。
+check("deviceShortName 裸名", DiscReader.deviceShortName("disk4") == "disk4")
+check("deviceShortName /dev 前缀", DiscReader.deviceShortName("/dev/disk4") == "disk4")
+check("deviceShortName rdisk 归一", DiscReader.deviceShortName("/dev/rdisk4") == "disk4")
+check("deviceShortName rdisk 裸名归一", DiscReader.deviceShortName("rdisk4") == "disk4")
+check("deviceShortName 多位数", DiscReader.deviceShortName("/dev/disk12") == "disk12")
+check("deviceShortName 镜像路径返回 nil", DiscReader.deviceShortName("/tmp/fixture-ms.iso") == nil)
+check("deviceShortName stdio: 返回 nil", DiscReader.deviceShortName("stdio:/tmp/x.iso") == nil)
+check("deviceShortName 非设备名（disk4s1）返回 nil", DiscReader.deviceShortName("/dev/disk4s1") == nil)
+
+// mount(8) 解析：光盘挂的是整盘节点 /dev/disk4（无 s0），只认 diskNs* 会把「挂着」当「没挂」
+check("mountPoint 整盘节点（光盘实际形态）",
+      DiscReader.mountPoint(inMountLine: "/dev/disk4 on /Volumes/刻录 (cd9660, local, read-only)",
+                            disk: "disk4") == "/Volumes/刻录")
+check("mountPoint 分片节点（UDF 挂载）",
+      DiscReader.mountPoint(inMountLine: "/dev/disk4s0 on /Volumes/CASTBURN (udf, local)",
+                            disk: "/dev/disk4") == "/Volumes/CASTBURN")
+check("mountPoint 别的盘不匹配",
+      DiscReader.mountPoint(inMountLine: "/dev/disk5 on /Volumes/X (cd9660)", disk: "disk4") == nil)
+check("mountPoint 前缀陷阱（disk44 ≠ disk4）",
+      DiscReader.mountPoint(inMountLine: "/dev/disk44 on /Volumes/X (cd9660)", disk: "disk4") == nil)
+check("mountPoint 系统卷不匹配",
+      DiscReader.mountPoint(inMountLine: "map auto_home on /System/Volumes/Data/home (autofs)", disk: "disk4") == nil)
+check("mountPoint 无 on 字段返回 nil",
+      DiscReader.mountPoint(inMountLine: "/dev/disk4", disk: "disk4") == nil)
+// ── DiscImage：设备盘转镜像（readcd，brew xorriso 无 MMC 后端）──
+
+check("sectors 为半开区间", DiscImage.sectorsArg(endExclusive: 131072) == "sectors=0-131072")
+let rcArgs = DiscImage.readcdArgs(devAddress: "IODVDServices/0", image: "/tmp/x.img", endExclusive: 100)
+check("readcdArgs 顺序与内容",
+      rcArgs == ["dev=IODVDServices/0", "f=/tmp/x.img", "sectors=0-100", "retries=8"])
+
+func track(_ start: String?, _ len: Int64?) -> TrackInfo {
+    TrackInfo(sessionNumber: 1, trackNumber: 1, trackType: "closed", sessionFormat: "dvddata",
+              startAddress: start, lengthSectors: len, packetSize: 2048)
+}
+
+// 写盘的「预留未写」空 track：CDBOW 报的 length 是剩余可写容量（2026-10-19 真机实测：0+190112 与 218800+2079088 同在）
+func emptyTrack(_ start: String?, _ len: Int64?) -> TrackInfo {
+    TrackInfo(sessionNumber: 2, trackNumber: 2, trackType: "invisible", sessionFormat: "dvddata",
+              startAddress: start, lengthSectors: len, packetSize: 2048, isEmpty: true)
+}
+check("usedEndSector 跳过空 track（否则算出整盘容量，readcd 读到盘尾报「读取不完整」）",
+      DiscImage.usedEndSector(tracks: [track("0", 190112), emptyTrack("218800", 2079088)]) == 190112)
+check("usedEndSector 只有空 track → nil",
+      DiscImage.usedEndSector(tracks: [emptyTrack("218800", 2079088)]) == nil)
+check("usedEndSector = start+len",
+      DiscImage.usedEndSector(tracks: [track("32", 800)]) == 32 + 800)
+check("usedEndSector 取最大上界",
+      DiscImage.usedEndSector(tracks: [track("93952", 65264), track("32", 800)]) == 93952 + 65264)
+check("usedEndSector 空 track → nil", DiscImage.usedEndSector(tracks: []) == nil)
+check("usedEndSector 信息不全 → nil", DiscImage.usedEndSector(tracks: [track(nil, nil)]) == nil)
+
+check("INQUIRY 匹配忽略空白大小写",
+      DiscImage.inquiryMatches(displayName: "HL-DT-ST DVDRAM GT33N",
+                               inquiry: "Vendor_info : 'HL-DT-ST'\nIdentifikation : 'DVDRAM GT33N'"))
+check("INQUIRY 名字不同不匹配",
+      !DiscImage.inquiryMatches(displayName: "HL-DT-ST DVDRAM GT33N",
+                                inquiry: "Vendor_info : 'PIONEER'\nIdentifikation : 'BD-RW BDR-209'"))
+check("INQUIRY 空显示名不匹配", !DiscImage.inquiryMatches(displayName: "", inquiry: "anything"))
+
+check("cacheFileName 短名化",
+      DiscImage.cacheFileName(bsdName: "/dev/disk4", endExclusive: 131072) == "disc-disk4-131072.img")
+
+
+// ── DiscImage：驱动器自报末端钳制（2026-12-04 真机实测）──────────────────
+
+let capLog = """
+Read  speed: 11080 kB/s (CD  62x, DVD  8x, BD  2x).
+Capacity: 320 Blocks = 640 kBytes = 0 MBytes = 0 prMB
+Sectorsize: 2048 Bytes
+Copy from SCSI (0,0,0) disk to file 'x.img.partial'
+end:       320
+"""
+
+check("intField 解析 Capacity", DiscImage.intField("Capacity:", unit: "Blocks", in: capLog) == 320)
+check("intField 解析 Sectorsize", DiscImage.intField("Sectorsize:", unit: "Bytes", in: capLog) == 2048)
+check("intField 无匹配 → nil", DiscImage.intField("Capacity:", unit: "Blocks", in: "no match here") == nil)
+check("capacityEndSector → 320", DiscImage.capacityEndSector(capLog) == 320)
+check("capacityEndSector 无匹配 → nil", DiscImage.capacityEndSector("Read  speed: 11080 kB/s") == nil)
+check("clamp：CDBOW 假值 65264 vs 驱动器 320 → 320",
+      DiscImage.effectiveEndSector(cdbow: 65264, drive: 320) == 320)
+check("clamp：已关闭盘 CDBOW 190112 < 整盘容量 → 保持 190112",
+      DiscImage.effectiveEndSector(cdbow: 190112, drive: 2297888) == 190112)
+check("clamp：探测失败 nil → CDBOW 值",
+      DiscImage.effectiveEndSector(cdbow: 65264, drive: nil) == 65264)
 // ── RouteB：自动引擎选择 ─────────────────────────────────────
 
 check("工具缺失 → 不用路线 B",
