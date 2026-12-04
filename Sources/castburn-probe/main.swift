@@ -218,8 +218,8 @@ case "disc-tree":
             }
         }
         if lastPercent >= 0 { FileHandle.standardError.write("\n".data(using: .utf8)!) }
-        print("目标: \(target)")
-        let sessions = try DiscReader.sessions(target: target)
+        print("目标: \(target.path)")
+        let sessions = target.sessions
         guard !sessions.isEmpty else {
             print("错误：盘上没有可读的 session（空白盘？）")
             exit(1)
@@ -228,11 +228,12 @@ case "disc-tree":
         for s in sessions {
             print("  \(s)\(s.index == DiscReader.defaultSessionIndex(in: sessions) ? "  ← 缺省" : "")")
         }
-        guard let session = sessionArg ?? DiscReader.defaultSessionIndex(in: sessions) else {
+        guard let session = sessionArg ?? DiscReader.defaultSessionIndex(in: sessions),
+              let sel = sessions.first(where: { $0.index == session }) else {
             print("错误：无法确定要读的 session")
             exit(1)
         }
-        let entries = try DiscReader.entries(target: target, session: session)
+        let entries = try DiscReader.entries(target: target.path, startLba: sel.startSector)
         print("session \(session) 目录树（\(entries.count) 项）:")
         for e in entries {
             let kind = e.isDirectory ? "d" : "-"
@@ -241,7 +242,7 @@ case "disc-tree":
         }
         for (item, dest) in extracts {
             print("导出 \(item) → \(dest) …")
-            try DiscReader.extract(target: target, session: session, items: [item], to: dest)
+            try DiscReader.extract(target: target.path, startLba: sel.startSector, items: [item], to: dest)
             print("  ✅ 完成")
         }
     } catch {

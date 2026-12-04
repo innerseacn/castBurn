@@ -148,15 +148,23 @@ check("DiscEntry.name/parent", e.name == "b.txt" && e.parent == "/sub")
 check("DiscEntry 根无 parent", DiscEntry(path: "/", isDirectory: true, sizeBytes: 0).parent == nil)
 
 check("tocArgs", DiscReader.tocArgs(target: "/dev/disk4") == ["-indev", "/dev/disk4", "-toc"])
-let treeArgs = DiscReader.treeArgs(target: "/dev/disk4", session: 2)
-check("treeArgs 含 -load session 2", treeArgs.prefix(5) == ["-indev", "/dev/disk4", "-load", "session", "2"])
+let treeArgs = DiscReader.treeArgs(target: "/dev/disk4", startLba: 93952)
+check("treeArgs 含 -load lba 93952", treeArgs.prefix(5) == ["-indev", "/dev/disk4", "-load", "lba", "93952"])
 check("treeArgs 同跑 lsdl 与 show_time mus",
       treeArgs.contains("lsdl") && treeArgs.contains("show_time") && treeArgs.contains("mus"))
 
-let exArgs = DiscReader.extractArgs(target: "/dev/disk4", session: 2, items: ["/a.txt", "/sub"], dest: "/tmp/d")
+let exArgs = DiscReader.extractArgs(target: "/dev/disk4", startLba: 93952, items: ["/a.txt", "/sub"], dest: "/tmp/d")
 check("extractArgs 允许覆盖", exArgs.prefix(2) == ["-osirrox", "on:o_excl_off"])
 check("extractArgs 保结构（dest+盘内路径）",
       exArgs.suffix(6) == ["-extract", "/a.txt", "/tmp/d/a.txt", "-extract", "/sub", "/tmp/d/sub"])
+
+// mergeSessions：-toc 只认 PVD 链，cdrecord 追刻盘的 rzone 大间隙断链 → 用 CDBOW track 起点补漏（2026-12-04 实测）
+let tocS1 = DiscSession(index: 1, startSector: 0, sizeSectors: 167, volumeId: "S1")
+let merged = DiscReader.mergeSessions(tocSessions: [tocS1], tracks: [track("0", 167), track("93952", 432)])
+check("mergeSessions 用 track 起点补 -toc 漏掉的 session",
+      merged == [tocS1, DiscSession(index: 2, startSector: 93952, sizeSectors: 432, volumeId: nil)])
+check("mergeSessions -toc 已覆盖的 track 不重复加",
+      DiscReader.mergeSessions(tocSessions: [tocS1], tracks: [track("0", 167)]).count == 1)
 
 check("服务在线判定（xorrisoPath 与 available 一致）",
       (DiscReader.xorrisoPath != nil) == DiscReader.available)
@@ -204,16 +212,21 @@ func emptyTrack(_ start: String?, _ len: Int64?) -> TrackInfo {
     TrackInfo(sessionNumber: 2, trackNumber: 2, trackType: "invisible", sessionFormat: "dvddata",
               startAddress: start, lengthSectors: len, packetSize: 2048, isEmpty: true)
 }
-check("usedEndSector 跳过空 track（否则算出整盘容量，readcd 读到盘尾报「读取不完整」）",
-      DiscImage.usedEndSector(tracks: [track("0", 190112), emptyTrack("218800", 2079088)]) == 190112)
-check("usedEndSector 只有空 track → nil",
-      DiscImage.usedEndSector(tracks: [emptyTrack("218800", 2079088)]) == nil)
-check("usedEndSector = start+len",
-      DiscImage.usedEndSector(tracks: [track("32", 800)]) == 32 + 800)
-check("usedEndSector 取最大上界",
-      DiscImage.usedEndSector(tracks: [track("93952", 65264), track("32", 800)]) == 93952 + 65264)
-check("usedEndSector 空 track → nil", DiscImage.usedEndSector(tracks: []) == nil)
-check("usedEndSector 信息不全 → nil", DiscImage.usedEndSector(tracks: [track(nil, nil)]) == nil)
+let rangesText: ([(start: Int64, end: Int64)]) -> [String] = { $0.map { "\($0.start)-\($0.end)" } }
+check("blockRanges 跳过空 track（否则算出整盘容量，readcd 读到盘尾报「读取不完整」）",
+      rangesText(DiscImage.blockRanges(tracks: [track("0", 190112), emptyTrack("218800", 2079088)], capacityEnd: nil)) == ["0-190112"])
+check("blockRanges 只有空 track → 空",
+      DiscImage.blockRanges(tracks: [emptyTrack("218800", 2079088)], capacityEnd: nil).isEmpty)
+check("blockRanges = start..start+len",
+      rangesText(DiscImage.blockRanges(tracks: [track("32", 800)], capacityEnd: nil)) == ["32-832"])
+check("blockRanges 首 track 用驱动器自报末端钳制（CDBOW open track 长度是假值）",
+      rangesText(DiscImage.blockRanges(tracks: [track("0", 65264), track("93952", 432)], capacityEnd: 320)) == ["0-320", "93952-94384"])
+check("blockRanges 后续 track 不钳制（open 盘自报容量只覆盖首个 session）",
+      rangesText(DiscImage.blockRanges(tracks: [track("0", 320), track("93952", 432)], capacityEnd: 320)) == ["0-320", "93952-94384"])
+check("blockRanges 按起点排序",
+      rangesText(DiscImage.blockRanges(tracks: [track("93952", 65264), track("32", 800)], capacityEnd: nil)) == ["32-832", "93952-159216"])
+check("blockRanges 空 tracks → 空", DiscImage.blockRanges(tracks: [], capacityEnd: nil).isEmpty)
+check("blockRanges 信息不全 → 空", DiscImage.blockRanges(tracks: [track(nil, nil)], capacityEnd: nil).isEmpty)
 
 check("INQUIRY 匹配忽略空白大小写",
       DiscImage.inquiryMatches(displayName: "HL-DT-ST DVDRAM GT33N",
@@ -224,7 +237,7 @@ check("INQUIRY 名字不同不匹配",
 check("INQUIRY 空显示名不匹配", !DiscImage.inquiryMatches(displayName: "", inquiry: "anything"))
 
 check("cacheFileName 短名化",
-      DiscImage.cacheFileName(bsdName: "/dev/disk4", endExclusive: 131072) == "disc-disk4-131072.img")
+      DiscImage.cacheFileName(bsdName: "/dev/disk4", ranges: [(0, 131072)]) == "disc-disk4-0-131072.img")
 
 
 // ── DiscImage：驱动器自报末端钳制（2026-12-04 真机实测）──────────────────

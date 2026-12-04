@@ -17,7 +17,7 @@ Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agent
 ## 常用命令
 
 ```bash
-swift build && swift run selftest   # 唯一验证链：编译 + 78 项纯函数断言（无需光驱，退出码 0/1）
+swift build && swift run selftest   # 唯一验证链：编译 + 90 项纯函数断言（无需光驱，退出码 0/1）
 swift run castburn                  # GUI（终端进程，SwiftUI WindowGroup）
 swift run castburn-probe devices    # 列出刻录设备与盘状态
 swift run castburn-probe caps       # 设备写能力键（CanWrite*/Strategy/Profile），判断框架/光驱支持什么
@@ -61,6 +61,7 @@ swift run castburn-probe devaddr    # 诊断：设备 → dev=IODVDServices/N �
 - **读盘浏览器（绕过 macOS 只挂首 session）已实现**（2026-10-16）：引擎 `Sources/CastBurnEngine/DiscReader.swift`（xorriso `-indev/-load session N/-find lsdl+show_time mus/-toc`，纯函数解析 + shell 风格引号反转义）、probe `disc-tree` 子命令、GUI `Sources/castburn/DiscBrowserView.swift`（主窗内切换：session 选择器缺省最新 / 面包屑 / 多选导出；有挂载卷时提示解挂并提供按钮）。测试基建：`experiments/make-ms-fixture.sh` 用 xorriso `-dev grow + -map` 造 3-session 镜像（每 session 一棵完整树）；`experiments/run-gui-bundle.sh` 把 GUI 包成 .app 启动（见踩坑 29）。selftest 27 → 52 项。
 - **读真盘的传输层补齐**（2026-10-17）：brew xorriso 是 sg-dummy 编译、根本读不了设备（坑 30），`/dev/diskN` 普通用户也不可读 → 设备盘改为 `DiscImage.swift`：`cdrecord -inq` 派生 `dev=IODVDServices/N` 地址（坑 31）→ `readcd` dump 已用区到 `~/Library/Caches/dev.castburn/`（按盘+长度缓存）→ 复用 xorriso 镜像管线；失败自动解挂重试一次；GUI/probe 加 dump 进度。同一地址派生补上了 `RouteB` 的 `dev=`（此前 cdrecord 真机调用会因缺 dev= 直接失败）。probe 新增 `devaddr` 诊断。selftest 52 → 62 项。
 - **真机读盘打通（2026-10-19）**：用户刻录盘（DVD-R，xorriso 2026-10-16 写，1 个数据 session / 3 个 xlsx / 371MB）实测通过——`castburn-probe disc-tree` 列 session 1 树、GUI 浏览器列出 3 项（大小/时间正确）、导出选中项到 `~/Documents` 后 `unzip -t` 全 OK。此前连报四次错，逐层根因：① `/dev/disk4` 被 `FileManager.fileExists` 误判成 fixture 镜像直接喂给 xorriso（`not MMC`，坑 32 前半）；② 光盘挂载节点是整盘 `/dev/disk4`（无 `s0`），`mountedVolumes` 只认 `diskN s*` → 「挂着」当「没挂」，解挂/重试全失效，且挂载时 `cdrecord -inq` 拿不到 exclusive 导致地址探测失败（坑 32 后半）；③ CDBOW 报的「预留未写」空 track 长度 = 剩余容量（2,079,088s），`usedEndSector` 取 max 后要求 readcd 读整盘 4.71GB → 读 389MB 后失败（坑 33）。selftest 62 → 78 项（deviceShortName 8 + mountPoint 6 + 空 track 2）。
+- **追刻盘读端打通（2026-12-04）**：cdrecord 追刻盘（S1 320s + rzone + S2 @93952）此前读不出 S2，逐层根因（坑 35）：① readcd 整段 dump 被驱动器自报容量钳死（open 盘只报首 session 320s，S2 区间直接 0 字节）+ rzone 预留区 EIO 卡死整段读；② `-toc` 的 PVD 链在 rzone 大间隙断链只检出 S1；③ 事后兜底把 320s 的部分镜像当完整 → GUI 只见 S1（用户症状）。修法：`DiscImage.blockRanges` 按 track 分段（首 track 用 `effectiveEndSector` 钳制、后续 track 用 CDBOW 值）→ `blockRead` 直读 `/dev/rdiskN`（挂载态即可，免 SCSI 独占；每块 60s 超时防 EIO 卡死；ENOENT 重试防重枚举窗口）→ `assembleImage` 零填充拼装（APFS 稀疏）；session 清单 = `-toc` + CDBOW track 补漏（`mergeSessions`），加载/导出统一 `-load lba <startSector>`（与 `-load session N` 等效，fixture 实测）。真机验证：`disc-tree` 列 2 session、S2 导出 `unzip -t` 全 OK、GUI 浏览器显示 session 2 + 文件（截图）。另：GUI 刻录成功无提示 → `tick()` .done 加绿色「刻录完成」banner。selftest 86 → 90 项（blockRanges 8 + mergeSessions 2，替换 usedEndSector 6 项）。
 
 ### 未完成（按优先级）
 
@@ -93,7 +94,7 @@ swift run castburn-probe devaddr    # 诊断：设备 → dev=IODVDServices/N �
 | E-B | 空白 **DVD-R**：复跑首写 | 复核踩坑 9（框架密封 100% 可复现） | 1 张 DVD-R | 被 E-C 覆盖（首写改用 cdrecord，框架密封已由头文件判死，不再花盘复核） |
 | E-C | 空白 **DVD-R**：`./experiments/rtb-multisession.sh auto <dir1> <dir2>` | 路线 B 能否在 DVD-R 上保持 open 并追刻成功 | 1 张 DVD-R | ✅ 写端通过 / ❌ 读端被 VAT 卡住（见下方 E-C 结果） |
 | E-D | ISO9660-only 自包含合并树追刻 | 读端是否改挂最后一个 session（决定退路可行性） | 1 张 DVD-R | ✅ 2026-09-30：**不改挂**（见下方 E-D 结果） |
-| E-E | 真盘读：`castburn-probe disc-tree` / GUI 浏览器读真机刻录盘 | readcd dump → xorriso 全链真机可用性（坑 30/32/33）；挂载中能否直读；导出比对 | 0 张（用已有刻录盘） | ✅ 2026-10-19：dump 190112s/371MB → 列 session 1 三文件 → GUI 列表 + 导出 `~/Documents`，`unzip -t` 全 OK（多 session 追刻盘仍待真机验） |
+| E-E | 真盘读：`castburn-probe disc-tree` / GUI 浏览器读真机刻录盘 | readcd dump → xorriso 全链真机可用性（坑 30/32/33）；挂载中能否直读；导出比对 | 0 张（用已有刻录盘） | ✅ 2026-10-19：dump 190112s/371MB → 列 session 1 三文件 → GUI 列表 + 导出 `~/Documents`，`unzip -t` 全 OK；多 session 追刻盘 2026-12-04 验通（坑 35：readcd 钳死 + rzone 断链 → 分段直读 + `-load lba`） |
 | E-F | `castburn-probe devaddr`（无盘可做）/ GUI 路线 B 真烧一次 | dev= 地址派生 + INQUIRY 匹配正确性（坑 31；RouteB 此前缺 dev=） | 0 张（diagnostic）/ 1 张盘（真烧） | devaddr ✅ 2026-10-19（真机返回 `IODVDServices/0`，读盘全链已用它）；GUI 真烧待做 |
 
 **E-0 结果（2026-09-30，光驱 hp CDDVDW GP60NB50 / USB external / 无盘）**：
@@ -195,3 +196,5 @@ swift run castburn-probe devaddr    # 诊断：设备 → dev=IODVDServices/N �
     避免：`TrackInfo.isEmpty` 从 `DRTrackIsEmptyKey`（`DRCoreDevice.h`）读入，`usedEndSector` 必须 `guard !t.isEmpty`。判据补充：`trackType == "invisible"` + len≈剩余容量，也是空 track 的标志。
 34. **CDBOW 对 incomplete track 的 length 也可能是假值**（2026-12-04 实测，坑 33 的姊妹坑）：cdrecord -multi 写出的 open DVD-R（session 1 实际 320 扇区 / 640KB，3 个文档），CDBOW 报 `S1T1 DRTrackTypeIncomplete start=0 len=65264`（133.7MB）；驱动器自报 `readcd Capacity: 320 Blocks` 才是真值（坑 8 的坏盘也报过同款 65264，疑似该驱动 open track 的固定假值）。按假值 dump：readcd 钳到自报容量后**退出码 0** → `size == needed` 误报「读取不完整：得到 655 KB，应为 133.7 MB」。
     避免：`prepareReadTarget` 在 dump 前用 1 扇区 readcd 探测驱动器自报末端（失败且盘挂着 → 解挂重试一次），与 CDBOW 值取 min（`DiscImage.effectiveEndSector` 纯函数）；dump 前探测失败时 `dump` 内有事后兜底——从 readcd.log 解析 `Capacity:`/`Sectorsize:`（`DiscImage.capacityEndSector`），size 恰等于驱动器自报末端即接受为完整镜像（缓存文件名按钳制后的末端命名）。已关闭盘驱动器报整盘容量（恒 ≥ 数据末端），取 min 无副作用。selftest 78 → 86 项（intField/capacityEndSector/effectiveEndSector）。
+35. **readcd 整段 dump 方案对追刻盘是死的（2026-12-04 实测，坑 34 的后续）**：cdrecord -multi 追刻盘（S1 320s + rzone 预留 + S2 @93952），`readcd sectors=0-94384` 只读出 320s 就停（驱动器自报 `Capacity: 320` 钳死整个读区间，后续 session 直接 0 字节；`sectors=93952-94384` 单读也 0 字节退出码 1）；rzone 预留区直读 EIO 还会卡内核 SCSI 重试 3+ 分钟（`/dev/rdiskN` 读未写区行为不定：有时立即 EIO 有时挂死）。且 `-toc` 只认 PVD 链，rzone 大间隙断链 → 镜像里只检出 S1。
+    避免：读真盘改**按 track 分段直读 `/dev/rdiskN`**（`DiscImage.blockRanges` 首 track 钳制 + 后续 track CDBOW 值；`blockRead` 每块 60s 超时、ENOENT 重试——cdrecord/readcd 的 SCSI 访问会触发媒体重枚举，节点短暂消失）→ 零填充拼装稀疏镜像（`assembleImage`）；session 清单 = `-toc` + CDBOW track 起点补漏（`mergeSessions`）；加载/导出统一 `-load lba <startSector>`（与 `-load session N` 等效）。`/dev/rdiskN` 挂载态即可直读已写区（免解挂免 SCSI 独占），`/dev/diskN` 挂载态 EBUSY。selftest 86 → 90 项。

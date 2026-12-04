@@ -27,7 +27,7 @@ final class DiscBrowserModel: ObservableObject {
     @Published var readPercent: Double?
 
     let bsdName: String?
-    private var target: String?
+    private var target: DiscReader.ReadTarget?
 
     init(bsdName: String?) {
         self.bsdName = bsdName
@@ -77,10 +77,11 @@ final class DiscBrowserModel: ObservableObject {
                 let target = try DiscReader.prepareReadTarget(bsd) { p in
                     DispatchQueue.main.async { self?.readPercent = p }
                 }
-                let sessions = try DiscReader.sessions(target: target)
+                let sessions = target.sessions
                 var entries: [DiscEntry] = []
-                if let session = DiscReader.defaultSessionIndex(in: sessions) {
-                    entries = try DiscReader.entries(target: target, session: session)
+                if let idx = DiscReader.defaultSessionIndex(in: sessions),
+                   let session = sessions.first(where: { $0.index == idx }) {
+                    entries = try DiscReader.entries(target: target.path, startLba: session.startSector)
                 }
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -115,7 +116,10 @@ final class DiscBrowserModel: ObservableObject {
         statusLine = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let entries = try DiscReader.entries(target: target, session: session)
+                guard let sel = self?.sessions.first(where: { $0.index == session }) else {
+                    throw EngineError.discReadFailed("session \(session) 不存在")
+                }
+                let entries = try DiscReader.entries(target: target.path, startLba: sel.startSector)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.selectedSession = session
@@ -166,7 +170,8 @@ final class DiscBrowserModel: ObservableObject {
 
     /// 导出选中项：选本地目录 → 同构拷出。
     func exportSelected() {
-        guard !selection.isEmpty, let target, let session = selectedSession, !busy else { return }
+        guard !selection.isEmpty, let target, let session = selectedSession,
+              let sel = sessions.first(where: { $0.index == session }), !busy else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -180,7 +185,7 @@ final class DiscBrowserModel: ObservableObject {
         let items = selection.sorted()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try DiscReader.extract(target: target, session: session, items: items, to: dest.path)
+                try DiscReader.extract(target: target.path, startLba: sel.startSector, items: items, to: dest.path)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.busy = false

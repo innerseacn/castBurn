@@ -79,15 +79,18 @@ public enum DiscReader {
     }
 
     /// 一次调用同时取属性（lsdl）与 mtime（show_time mus）。
-    public static func treeArgs(target: String, session: Int) -> [String] {
-        ["-indev", target, "-load", "session", String(session),
+    /// 加载用 `-load lba <起始扇区>` 而非 `-load session N`：session 链靠 PVD 顺序衔接，
+    /// cdrecord 追刻盘的大间隙（rzone）会断链（`Chain of ISO session headers broken`），
+    /// 而 lba 直载任意 session 起点（2026-12-04 实测 full.raw S2 通、-load session 2 失败）。
+    public static func treeArgs(target: String, startLba: Int) -> [String] {
+        ["-indev", target, "-load", "lba", String(startLba),
          "-find", "/", "-exec", "lsdl", "--",
          "-find", "/", "-exec", "show_time", "mus", "--"]
     }
 
     /// -osirrox on:o_excl_off：允许覆盖已存在的同名目标文件
-    public static func extractArgs(target: String, session: Int, items: [String], dest: String) -> [String] {
-        var args = ["-osirrox", "on:o_excl_off", "-indev", target, "-load", "session", String(session)]
+    public static func extractArgs(target: String, startLba: Int, items: [String], dest: String) -> [String] {
+        var args = ["-osirrox", "on:o_excl_off", "-indev", target, "-load", "lba", String(startLba)]
         for item in items {
             args += ["-extract", item, dest + (item.hasPrefix("/") ? item : "/" + item)]
         }
@@ -97,6 +100,31 @@ public enum DiscReader {
     /// 缺省展示哪个 session：最新（最后一个）。
     public static func defaultSessionIndex(in sessions: [DiscSession]) -> Int? {
         sessions.last?.index
+    }
+
+    /// 读盘目标 = 镜像路径 + session 清单（-toc 的链式 session + CDBOW track 补漏）。
+    public struct ReadTarget {
+        public let path: String
+        public let sessions: [DiscSession]
+    }
+
+    /// 合并 session 清单：-toc 只认 PVD 链，cdrecord 追刻盘的 rzone 大间隙会断链
+    /// （2026-12-04 实测 full.raw 只检出 S1）→ 用 CDBOW track 起点补上 -toc 漏掉的 session。
+    /// 已覆盖的 track（起点与某 -toc session 相同）不重复加。按起点排序后重编 1-based 序号。
+    public static func mergeSessions(tocSessions: [DiscSession], tracks: [TrackInfo]) -> [DiscSession] {
+        var result = tocSessions
+        let tocStarts = Set(tocSessions.map { $0.startSector })
+        var nextIndex = tocSessions.count
+        for t in tracks where !t.isEmpty {
+            guard let start = Int64(t.startAddress ?? ""), let len = t.lengthSectors, len > 0 else { continue }
+            guard !tocStarts.contains(Int(start)) else { continue }
+            nextIndex += 1
+            result.append(DiscSession(index: nextIndex, startSector: Int(start), sizeSectors: Int(len), volumeId: nil))
+        }
+        let sorted = result.sorted { $0.startSector < $1.startSector }
+        return sorted.enumerated().map { i, s in
+            DiscSession(index: i + 1, startSector: s.startSector, sizeSectors: s.sizeSectors, volumeId: s.volumeId)
+        }
     }
 
     // MARK: - 纯函数：输出解析（selftest 覆盖）
@@ -257,14 +285,16 @@ public enum DiscReader {
     /// 设备（`disk4` / `/dev/disk4`）先经 readcd 转成临时镜像再交给 xorriso
     /// （原因见 DiscImage.swift 顶部：brew xorriso 无 MMC 后端、/dev 节点普通用户不可读）。
     /// - Parameter progress: 设备模式下的 dump 进度 0…1（镜像模式不触发）。
-    public static func prepareReadTarget(_ raw: String?, progress: ((Double) -> Void)? = nil) throws -> String {
+    public static func prepareReadTarget(_ raw: String?, progress: ((Double) -> Void)? = nil) throws -> ReadTarget {
         if let raw, !raw.isEmpty {
-            if raw.hasPrefix("stdio:") { return raw }
+            if raw.hasPrefix("stdio:") {
+                return ReadTarget(path: raw, sessions: try sessions(target: raw))
+            }
             // 设备名优先于「路径存在」：/dev/rdisk4 是真实存在的节点，
             // 按文件放行就会把设备直接送给 xorriso（sg-dummy 编译必失败）。
             let short = deviceShortName(raw)
             if short == nil, FileManager.default.fileExists(atPath: raw) {
-                return raw
+                return ReadTarget(path: raw, sessions: try sessions(target: raw))
             }
             let name = short ?? raw.replacingOccurrences(of: "/dev/", with: "")
             let devices = DiscProbe.devices()
@@ -272,7 +302,7 @@ public enum DiscReader {
                 throw EngineError.discReadFailed("找不到光驱 \(raw)（可能已拔出，试试刷新）")
             }
             guard let device = DiscProbe.device(bsdName: name) else {
-                throw EngineError.discReadFailed("找不到光驱 \(raw)")
+                throw EngineError.discReadFailed("找不到光驱 \(name)")
             }
             guard device.mediaIsPresent() else {
                 throw EngineError.discReadFailed("光驱 \(name) 里没有盘")
@@ -282,7 +312,7 @@ public enum DiscReader {
                 throw EngineError.discReadFailed("\(name) 里是一张空白\(info.status.mediaType ?? "光盘")，没有可读内容——先刻录或换一张已刻的盘")
             }
             let tracks = DiscProbe.trackInfos(of: device)
-            guard let end = DiscImage.usedEndSector(tracks: tracks) else {
+            guard !DiscImage.blockRanges(tracks: tracks, capacityEnd: nil).isEmpty else {
                 throw EngineError.discReadFailed("读不出盘上已写长度（\(name) 的报告里没有有效 track）")
             }
             // 盘挂着时 cdrecord -inq 拿不到 exclusive（diskarbitrationd 占着驱动器，坑 15 同源），
@@ -295,14 +325,17 @@ public enum DiscReader {
                 try DiscReader.unmountDisk(bsdName: name)
                 address = try DiscImage.address(forDisplayName: info.displayName, bsdName: name)
             }
-            // CDBOW 的 incomplete track 长度可能是假值 → 用驱动器自报末端钳制（2026-12-04 实测，见 effectiveEndSector）
-            let endExclusive = DiscImage.effectiveEndSector(
-                cdbow: end, drive: DiscImage.driveCapacityEnd(devAddress: address, bsdName: name))
-            let result = try DiscImage.dump(devAddress: address,
-                                            bsdName: name,
-                                            endExclusive: endExclusive,
+            // 驱动器自报末端（readcd 1 扇区探测，需 exclusive——地址探测失败时上面已解挂）
+            // 用于钳制第一个 track 的长度（CDBOW incomplete track 长度可能是假值，2026-12-04 实测）。
+            let capacityEnd = DiscImage.driveCapacityEnd(devAddress: address, bsdName: name)
+            let result = try DiscImage.dump(bsdName: name,
+                                            tracks: tracks,
+                                            capacityEnd: capacityEnd,
                                             progress: progress)
-            return result.imagePath
+            // -toc 只认 PVD 链，cdrecord 追刻盘的 rzone 大间隙会断链（-toc 漏掉后续 session）
+            // → 用 CDBOW track 起点补漏（2026-12-04 实测 full.raw -toc 只检出 S1）。
+            let toc = (try? sessions(target: result.imagePath)) ?? []
+            return ReadTarget(path: result.imagePath, sessions: mergeSessions(tocSessions: toc, tracks: tracks))
         }
         // nil：开发钩子（fixture 镜像）优先，随后是第一个光驱。
         if let env = ProcessInfo.processInfo.environment["CASTBURN_INDEV"], !env.isEmpty {
@@ -322,20 +355,20 @@ public enum DiscReader {
         return parseTOC(r.output)
     }
 
-    public static func entries(target: String, session: Int) throws -> [DiscEntry] {
-        let r = try run(treeArgs(target: target, session: session))
+    public static func entries(target: String, startLba: Int) throws -> [DiscEntry] {
+        let r = try run(treeArgs(target: target, startLba: startLba))
         guard r.status == 0 else {
             throw EngineError.discReadFailed(RouteB.tail(r.output))
         }
         let entries = mergeEntries(lsdlOutput: r.output, timesOutput: r.output)
         guard !entries.isEmpty else {
-            throw EngineError.discReadFailed("xorriso 未列出任何节点（session \(session) 可能不存在）")
+            throw EngineError.discReadFailed("xorriso 未列出任何节点（扇区 \(startLba) 可能不是 session 起点）")
         }
         return entries
     }
 
     /// 导出选中项（盘内路径 → dest 下同构路径）。
-    public static func extract(target: String, session: Int, items: [String], to dest: String) throws {
+    public static func extract(target: String, startLba: Int, items: [String], to dest: String) throws {
         guard !items.isEmpty else { return }
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: dest, isDirectory: &isDir) {
@@ -343,7 +376,7 @@ public enum DiscReader {
         } else {
             try FileManager.default.createDirectory(atPath: dest, withIntermediateDirectories: true)
         }
-        let r = try run(extractArgs(target: target, session: session, items: items, dest: dest))
+        let r = try run(extractArgs(target: target, startLba: startLba, items: items, dest: dest))
         guard r.status == 0 else {
             throw EngineError.discReadFailed(RouteB.tail(r.output))
         }

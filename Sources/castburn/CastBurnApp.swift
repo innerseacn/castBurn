@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
     @Published var burn: (any BurnRunning)?
     @Published var burnProgress: BurnOperation.Progress?
     @Published var lastError: String?
+    @Published var success: String?
     /// 本次实际使用的引擎（展示在底部），nil = 还没烧过
     @Published var activeEngine: String?
     @Published var engineChoice: EngineChoice = .auto
@@ -55,8 +56,10 @@ final class AppModel: ObservableObject {
                 if case .failed(let err) = op.progress.state {
                     let extra = op.statusSummary()
                     lastError = "刻录失败：\(err)" + (extra.isEmpty ? "" : "\n── 原始状态 ──\n" + extra)
+                    success = nil
                 } else {
                     lastError = nil
+                    success = "刻录完成"
                 }
                 burn = nil
                 refreshDevices()
@@ -126,6 +129,7 @@ final class AppModel: ObservableObject {
             burnProgress = burn?.progress
             pendingFiles = []
             lastError = nil
+            success = nil
         } catch {
             lastError = error.localizedDescription
         }
@@ -214,6 +218,11 @@ struct ContentView: View {
                 Text(err)
                     .font(.callout)
                     .foregroundStyle(.red)
+            }
+            if let ok = model.success {
+                Text(ok)
+                    .font(.callout)
+                    .foregroundStyle(.green)
             }
 
             Spacer()

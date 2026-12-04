@@ -30,20 +30,24 @@ public enum DiscImage {
         ["dev=\(devAddress)", "f=\(image)", sectorsArg(endExclusive: endExclusive), "retries=8"]
     }
 
-    /// 已用长度的上界（起点 0 的 endExclusive）：所有**非空** track 的 max(start + length)。
-    /// 空 track（`isEmpty`，预留未写）的 length 是「剩余可写容量」，必须跳过，
-    /// 否则 end 会算出整盘容量 → readcd 读到盘尾失败「读取不完整」（2026-10-19 实测）。
-    /// track 信息不完整（全 0）→ nil，调用方报「读不出已用长度」而不是盲 dump 整盘。
-    public static func usedEndSector(tracks: [TrackInfo]) -> Int64? {
-        var end: Int64 = 0
-        for t in tracks {
-            guard !t.isEmpty else { continue }
-            guard let startText = t.startAddress,
-                  let start = Int64(startText),
-                  let len = t.lengthSectors else { continue }
-            end = max(end, start + len)
+    /// 按 track 划分的读盘区间（半开 [start, end)，2048B 扇区单位）。
+    /// **第一个 track**（start=0）的 CDBOW 长度可能是假值（open track 固定报 65264，2026-12-04 实测）
+    /// → 用驱动器自报末端（capacityEnd）钳制；**后续 track** 超出驱动器自报容量（open 盘只报首个
+    /// session，readcd 按容量钳区间会直接 0 字节，2026-12-04 实测）→ 直接用 CDBOW 值。
+    /// 空 track（预留未写）跳过。
+    public static func blockRanges(tracks: [TrackInfo], capacityEnd: Int64?) -> [(start: Int64, end: Int64)] {
+        var result: [(start: Int64, end: Int64)] = []
+        let sorted = tracks.sorted { a, b in
+            (Int64(a.startAddress ?? "")) ?? 0 < (Int64(b.startAddress ?? "")) ?? 0
         }
-        return end > 0 ? end : nil
+        for t in sorted {
+            guard !t.isEmpty,
+                  let start = Int64(t.startAddress ?? ""),
+                  let len = t.lengthSectors, len > 0 else { continue }
+            let end = start == 0 ? effectiveEndSector(cdbow: start + len, drive: capacityEnd) : start + len
+            if end > start { result.append((start, end)) }
+        }
+        return result
     }
 
 
@@ -114,10 +118,12 @@ public enum DiscImage {
         return !tokens.isEmpty && tokens.allSatisfy { haystack.contains($0) }
     }
 
-    /// 缓存文件名：盘是只读介质，已用长度不变 ⇒ 内容不变（新追刻必然改变上界）。
-    public static func cacheFileName(bsdName: String, endExclusive: Int64) -> String {
+    /// 缓存文件名：盘是只读介质，track 布局不变 ⇒ 内容不变（新追刻必然改变布局）。
+    /// 区间按 CDBOW track 起点/末端拼入名字（`0-320+93952-94384`），任何 track 变化都换名。
+    public static func cacheFileName(bsdName: String, ranges: [(start: Int64, end: Int64)]) -> String {
         let short = bsdName.replacingOccurrences(of: "/dev/", with: "")
-        return "disc-\(short)-\(endExclusive).img"
+        let spec = ranges.map { "\($0.start)-\($0.end)" }.joined(separator: "+")
+        return "disc-\(short)-\(spec).img"
     }
 
     /// 临时镜像目录：~/Library/Caches/dev.castburn/
@@ -183,21 +189,27 @@ public enum DiscImage {
         public let fromCache: Bool
     }
 
-    /// 把盘上已用区域 dump 成临时镜像（有缓存直接复用）。
-    /// - Parameter progress: 0…1，按临时文件大小轮询（readcd 不吐稳定百分比）。
-    public static func dump(devAddress: String,
-                            bsdName: String,
-                            endExclusive: Int64,
+    /// 把盘上各 track 的数据 dump 成临时镜像（有缓存直接复用）。
+    /// 读法（2026-12-04 实测定案）：**直读 /dev/rdiskN 块设备**（owner 权限即可，
+    /// 挂载态可读、无需 SCSI 独占、无需解挂），按 track 分段、间隙零填充拼装——
+    /// readcd 被驱动器自报容量钳死（open 盘只报首 session，后续 session 区间直接 0 字节），
+    /// 且 rzone 预留区 EIO 会卡死整段读，按 track 分段是唯一可行路径。
+    /// - Parameter progress: 0…1，按已读扇区进度。
+    public static func dump(bsdName: String,
+                            tracks: [TrackInfo],
+                            capacityEnd: Int64?,
                             progress: ((Double) -> Void)? = nil) throws -> DumpResult {
-        guard let readcd = RouteB.tool("readcd") else {
-            throw EngineError.discReadFailed("未找到 readcd（cdrtools 套件，请 brew install cdrtools）")
+        let ranges = blockRanges(tracks: tracks, capacityEnd: capacityEnd)
+        guard !ranges.isEmpty else {
+            throw EngineError.discReadFailed("读不出盘上已写长度（\(bsdName) 的报告里没有有效 track）")
         }
         let fm = FileManager.default
         let dir = cacheDirectory()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let needed = endExclusive * 2048
-        let final = dir.appendingPathComponent(cacheFileName(bsdName: bsdName, endExclusive: endExclusive))
+        let total = ranges.map { $0.end }.max() ?? 0
+        let needed = total * 2048
+        let final = dir.appendingPathComponent(cacheFileName(bsdName: bsdName, ranges: ranges))
         if let size = (try? fm.attributesOfItem(atPath: final.path))?[.size] as? Int64, size == needed {
             progress?(1)
             return DumpResult(imagePath: final.path, bytes: needed, fromCache: true)
@@ -214,48 +226,115 @@ public enum DiscImage {
                 + "可清理 \(dir.path)")
         }
 
-        let partial = dir.appendingPathComponent(final.lastPathComponent + ".partial")
-        let logURL = dir.appendingPathComponent("readcd.log")
-        var attempt = 0
-        while true {
-            attempt += 1
-            try? fm.removeItem(at: partial)
-            fm.createFile(atPath: partial.path, contents: nil)
-            fm.createFile(atPath: logURL.path, contents: nil)
-
-            let status = try runPolling(readcd,
-                                        readcdArgs(devAddress: devAddress, image: partial.path, endExclusive: endExclusive),
-                                        imagePath: partial.path,
-                                        neededBytes: needed,
-                                        logURL: logURL,
-                                        progress: progress)
-            if status == 0 { break }
-
-            // 首次失败且盘还挂着 → 解挂重试一次（挂载/diskarbitration 可能占着驱动器）
-            if attempt == 1, !DiscReader.mountedVolumes(bsdName: bsdName).isEmpty {
-                try? DiscReader.unmountDisk(bsdName: bsdName)
-                continue
+        let rawPath = "/dev/rdisk" + bsdName.replacingOccurrences(of: "/dev/", with: "").replacingOccurrences(of: "disk", with: "")
+        var chunks: [(start: Int64, data: Data)] = []
+        var read = Int64(0)
+        for r in ranges {
+            let span = r.end - r.start
+            let r2 = try blockRead(path: rawPath, start: r.start, end: r.end) { p in
+                let done = read + Int64(p * Double(span))
+                progress?(Double(done) / Double(total))
             }
-            let tail = ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw EngineError.discReadFailed(
-                "读取光盘失败（readcd 退出码 \(status)）" + (tail.isEmpty ? "" : "\n" + RouteB.tail(tail)))
+            let data = r2.data
+            let actualEnd = r2.actualEnd
+            guard actualEnd > r.start else {
+                throw EngineError.discReadFailed("读不出扇区 \(r.start) 起的数据（track 无内容或读权限不足）")
+            }
+            chunks.append((r.start, data))
+            read += span
         }
 
-        let size = ((try? fm.attributesOfItem(atPath: partial.path))?[.size] as? Int64) ?? 0
-        // readcd 钳到驱动器自报容量后退出码 0：若 size 恰等于驱动器自报末端 → 视为完整镜像
-        // （dump 前探测失败时的事后兜底，见 effectiveEndSector 注释）。
-        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
-        let effective = effectiveEndSector(cdbow: endExclusive, drive: capacityEndSector(log))
-        guard size == effective * 2048 else {
-            throw EngineError.discReadFailed("读取不完整：得到 \(byteText(size))，应为 \(byteText(effective * 2048))")
-        }
-        let finalPath = dir.appendingPathComponent(cacheFileName(bsdName: bsdName, endExclusive: effective))
-        try? fm.removeItem(at: finalPath)
-        try fm.moveItem(at: partial, to: finalPath)
-        try? fm.removeItem(at: logURL)
+        let partial = dir.appendingPathComponent(final.lastPathComponent + ".partial")
+        try? fm.removeItem(at: partial)
+        try assembleImage(chunks: chunks, totalSectors: total, dest: partial)
+        try fm.moveItem(at: partial, to: final)
         progress?(1)
-        return DumpResult(imagePath: finalPath.path, bytes: effective * 2048, fromCache: false)
+        return DumpResult(imagePath: final.path, bytes: needed, fromCache: false)
+    }
+
+    /// 直读块设备扇区区间 [start, end)：逐块读，遇到 EIO（未写预留区 / 写截断末端）即停，
+    /// 返回实际读到的末端。未写区的 EIO 会被内核 SCSI 重试卡数分钟 → 每块带超时（60s），
+    /// 超时按边界处理放弃该块（后台线程滞留到内核超时自行结束，fd 不关避免复用竞态）。
+    /// 立即 EIO（重插后驱动未就绪，2026-12-04 实测）重试 2 次。
+    public static func blockRead(path: String, start: Int64, end: Int64,
+                                 chunkSectors: Int64 = 256,
+                                 chunkTimeout: TimeInterval = 60,
+                                 progress: ((Double) -> Void)? = nil) throws -> (data: Data, actualEnd: Int64) {
+        // 设备节点可能正被重新枚举（cdrecord/readcd 的 SCSI 访问会触发，2026-12-04 实测）→ ENOENT 重试
+        var fd: Int32 = -1
+        for _ in 1...10 {
+            fd = open(path, O_RDONLY)
+            if fd >= 0 || errno != ENOENT { break }
+            usleep(300_000)
+        }
+        guard fd >= 0 else {
+            throw EngineError.discReadFailed("无法打开 \(path): \(String(cString: strerror(errno)))")
+        }
+        var data = Data()
+        var pos = start
+        while pos < end {
+            let count = Int(min(chunkSectors, end - pos)) * 2048
+            var chunk: Data?
+            var boundary = false
+            for attempt in 1...3 {
+                switch timedRead(fd: fd, offset: pos, count: count, timeout: chunkTimeout) {
+                case .data(let d):
+                    chunk = d
+                case .failed:
+                    if attempt == 3 { boundary = true } else { usleep(500_000) }
+                case .timedOut:
+                    boundary = true
+                }
+                if chunk != nil || boundary { break }
+            }
+            guard let c = chunk else { break }
+            data.append(c)
+            pos += Int64(c.count) / 2048
+            progress?(Double(pos - start) / Double(end - start))
+        }
+        return (data, pos)
+    }
+
+    private enum ReadOutcome {
+        case data(Data)
+        case failed    // 立即 EIO（可能瞬态）
+        case timedOut  // 卡在内核 SCSI 重试（按边界处理，不重试）
+    }
+
+    private static func timedRead(fd: Int32, offset: Int64, count: Int, timeout: TimeInterval) -> ReadOutcome {
+        let sem = DispatchSemaphore(value: 0)
+        var result: ReadOutcome = .failed
+        DispatchQueue.global(qos: .userInitiated).async {
+            var buf = [UInt8](repeating: 0, count: count)
+            let lba = lseek(fd, off_t(offset * 2048), SEEK_SET)
+            guard lba != -1 else { sem.signal(); return }
+            var total = 0
+            buf.withUnsafeMutableBufferPointer { ptr in
+                let base = ptr.baseAddress!
+                while total < count {
+                    let n = read(fd, base.advanced(by: total), count - total)
+                    if n <= 0 { break }
+                    total += n
+                }
+            }
+            result = total > 0 ? .data(Data(bytes: buf, count: total)) : .failed
+            sem.signal()
+        }
+        if sem.wait(timeout: .now() + timeout) == .timedOut { return .timedOut }
+        return result
+    }
+
+    /// 把各 track 数据块拼成完整布局镜像（间隙零填充，APFS 稀疏文件不占盘）。
+    public static func assembleImage(chunks: [(start: Int64, data: Data)], totalSectors: Int64, dest: URL) throws {
+        try? FileManager.default.removeItem(at: dest)
+        FileManager.default.createFile(atPath: dest.path, contents: Data())
+        let fh = try FileHandle(forWritingTo: dest)
+        try fh.truncate(atOffset: UInt64(totalSectors) * 2048)
+        for c in chunks {
+            fh.seek(toFileOffset: UInt64(c.start) * 2048)
+            fh.write(c.data)
+        }
+        fh.closeFile()
     }
 
     // MARK: - 进程辅助
