@@ -1,7 +1,7 @@
 # 弹出光盘按钮（先出原型）
 
 Type: prototype
-Status: open
+Status: claimed
 
 ## 需求
 
@@ -19,3 +19,12 @@ Status: open
 - 原型：`prototype` skill，一次性可跑的 UI 草图验证交互，不落正式代码。
 
 ## Comments
+
+- 2026-12-05 原型完成：`Sources/castburn/EjectPrototype.swift`（PROTOTYPE 标注，一次性）。四个变体覆盖三个设计问题：
+  - A：主界面操作行（文字按钮）· 自动解挂再弹出 · 无盘时隐藏
+  - B：浏览器顶栏（图标按钮）· 挂载时弹确认框 · 无盘时禁用
+  - C：两处都放（文字按钮）· 自动解挂再弹出 · 无盘时隐藏
+  - D：状态卡片内（文字按钮）· 挂载时弹确认框 · 无盘时禁用
+  - 运行：`CASTBURN_EJECT_PROTOTYPE=1 ./experiments/run-gui-bundle.sh`（初始变体 `CASTBURN_EJECT_VARIANT=A|B|C|D`）；底部浮条 ←/→ 或键盘方向键切换；弹出是 stub（只写日志，不真跑 diskutil eject）；右侧黄框面板模拟盘状态/挂载态。
+  - `swift build` + selftest（90 项）全绿；已启动验证渲染（截图 experiments/work/proto-A.png）。
+  - 待用户选定变体 → 落正式按钮 + 记决策。
