@@ -135,6 +135,8 @@ final class DiscBrowserModel: ObservableObject {
 
     /// 后台执行 + 主线程回写：本模型所有异步操作共用这一份样板（票 #09）。
     /// work 在后台（中途刷 UI 自行 dispatch），回写闭包在主线程且 busy 已复位。
+    /// 整条链强持有 self：状态要写回、导出/弹出要跑完，不能中途因 self 释放丢回调。
+    /// 调用方闭包同样强捕获 self，捕获语义必须一致（原先外层 `[weak self]` 是假象）。
     private func runBackground<Result>(
         clearStatus: Bool = true,
         cleanup: @escaping () -> Void = {},
@@ -145,18 +147,16 @@ final class DiscBrowserModel: ObservableObject {
         busy = true
         error = nil
         if clearStatus { statusLine = nil }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let result = try work()
                 DispatchQueue.main.async {
-                    guard let self else { return }
                     self.busy = false
                     cleanup()
                     onSuccess(result)
                 }
             } catch {
                 DispatchQueue.main.async {
-                    guard let self else { return }
                     self.busy = false
                     cleanup()
                     self.error = guiErrorText(error)
