@@ -11,6 +11,12 @@
 
 import Foundation
 
+/// 弹出结果（纯数据，不含 UI 文案；文案由 GUI 决定，票 #09）。
+public enum EjectOutcome: Equatable, Sendable {
+    case ejected
+    case unmountedAndEjected
+}
+
 /// 盘上的一个 session（xorriso -toc 的 "ISO session" 行）。
 public struct DiscSession: Equatable, Sendable, CustomStringConvertible {
     /// 1-based，xorriso 的 "Idx" 列
@@ -429,8 +435,8 @@ public enum DiscReader {
     }
 
     /// 弹出光盘（票 #02）：有挂载先解挂（diskutil unmountDisk），再 `diskutil eject`。
-    /// 返回动作描述（供 GUI 展示）。
-    public static func eject(bsdName: String) throws -> String {
+    /// 只返回动作结果，文案留给 GUI（票 #09）。
+    public static func eject(bsdName: String) throws -> EjectOutcome {
         var unmounted = false
         if !mountedVolumes(bsdName: bsdName).isEmpty {
             try unmountDisk(bsdName: bsdName)
@@ -441,7 +447,7 @@ public enum DiscReader {
         guard r.status == 0 else {
             throw EngineError.ejectFailed(RouteB.tail(r.output))
         }
-        return unmounted ? "已解挂并弹出" : "已弹出"
+        return unmounted ? .unmountedAndEjected : .ejected
     }
 
     // MARK: - 子进程

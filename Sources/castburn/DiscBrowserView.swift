@@ -133,71 +133,91 @@ final class DiscBrowserModel: ObservableObject {
         mountedAt = DiscReader.mountedVolumes(bsdName: bsd)
     }
 
-    /// 首次进入 / 手动刷新：列 session 并读入全部 session 的目录树，建立合并索引。
-    func load() {
-        guard !busy else { return }
+    /// 后台执行 + 主线程回写：本模型所有异步操作共用这一份样板（票 #09）。
+    /// work 在后台（中途刷 UI 自行 dispatch），回写闭包在主线程且 busy 已复位。
+    private func runBackground<Result>(
+        clearStatus: Bool = true,
+        cleanup: @escaping () -> Void = {},
+        work: @escaping () throws -> Result,
+        onSuccess: @escaping (Result) -> Void,
+        onFailure: (() -> Void)? = nil
+    ) {
         busy = true
         error = nil
-        statusLine = nil
-        readPercent = nil
-        loadDetail = "正在准备光盘镜像…"
-        refreshMounted()
-        let bsd = bsdName
+        if clearStatus { statusLine = nil }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                // 设备盘先经 readcd 转临时镜像（brew xorriso 无 MMC 后端，见 DiscImage.swift）
-                let target = try DiscReader.prepareReadTarget(bsd) { p in
-                    DispatchQueue.main.async { self?.readPercent = p }
-                }
-                var allEntries: [Int: [DiscEntry]] = [:]
-                var failed: [Int] = []
-                for (i, session) in target.sessions.enumerated() {
-                    DispatchQueue.main.async {
-                        self?.loadDetail = "读取 session \(session.index)（\(i + 1)/\(target.sessions.count)）…"
-                    }
-                    do {
-                        allEntries[session.index] = try DiscReader.entries(target: target.path, startLba: session.startSector)
-                    } catch {
-                        failed.append(session.index)
-                    }
-                }
+                let result = try work()
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.target = target
-                    self.sessions = target.sessions
-                    self.sessionEntries = allEntries
-                    self.failedSessions = failed
-                    self.sessionLba = Dictionary(uniqueKeysWithValues: target.sessions.map { ($0.index, $0.startSector) })
-                    self.rebuildMergedIndex()
-                    // 缺省最新；最新 session 读取失败时退到次新的可用 session。
-                    self.selectedSession = target.sessions
-                        .filter { allEntries[$0.index] != nil }
-                        .map(\.index)
-                        .max()
-                    self.currentPath = "/"
-                    self.selection = []
-                    self.expanded = []
-                    self.showOldVersions = false
-                    self.includeOldInExport = false
                     self.busy = false
-                    self.readPercent = nil
-                    self.loadDetail = nil
-                    if target.sessions.isEmpty {
-                        self.error = "盘上没有可读的 session（可能是空白盘或未解挂）"
-                    } else if failed.count == target.sessions.count {
-                        self.error = "所有 session 的目录树都读取失败（扇区起点可能不对）"
-                    }
+                    cleanup()
+                    onSuccess(result)
                 }
             } catch {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.busy = false
-                    self.readPercent = nil
-                    self.loadDetail = nil
-                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    cleanup()
+                    self.error = guiErrorText(error)
+                    onFailure?()
                 }
             }
         }
+    }
+
+    /// 首次进入 / 手动刷新：列 session 并读入全部 session 的目录树，建立合并索引。
+    func load() {
+        guard !busy else { return }
+        readPercent = nil
+        loadDetail = "正在准备光盘镜像…"
+        refreshMounted()
+        let bsd = bsdName
+        runBackground(cleanup: {
+            self.readPercent = nil
+            self.loadDetail = nil
+        }, work: {
+            // 设备盘先经 readcd 转临时镜像（brew xorriso 无 MMC 后端，见 DiscImage.swift）
+            let target = try DiscReader.prepareReadTarget(bsd) { p in
+                DispatchQueue.main.async { self.readPercent = p }
+            }
+            var allEntries: [Int: [DiscEntry]] = [:]
+            var failed: [Int] = []
+            for (i, session) in target.sessions.enumerated() {
+                DispatchQueue.main.async {
+                    self.loadDetail = "读取 session \(session.index)（\(i + 1)/\(target.sessions.count)）…"
+                }
+                do {
+                    allEntries[session.index] = try DiscReader.entries(target: target.path, startLba: session.startSector)
+                } catch {
+                    failed.append(session.index)
+                }
+            }
+            return (target, allEntries, failed)
+        }, onSuccess: { result in
+            let (target, allEntries, failed) = result
+            self.target = target
+            self.sessions = target.sessions
+            self.sessionEntries = allEntries
+            self.failedSessions = failed
+            self.sessionLba = Dictionary(uniqueKeysWithValues: target.sessions.map { ($0.index, $0.startSector) })
+            self.rebuildMergedIndex()
+            // 缺省最新；最新 session 读取失败时退到次新的可用 session。
+            self.selectedSession = target.sessions
+                .filter { allEntries[$0.index] != nil }
+                .map(\.index)
+                .max()
+            self.currentPath = "/"
+            self.selection = []
+            self.expanded = []
+            self.showOldVersions = false
+            self.includeOldInExport = false
+            if target.sessions.isEmpty {
+                self.error = "盘上没有可读的 session（可能是空白盘或未解挂）"
+            } else if failed.count == target.sessions.count {
+                self.error = "所有 session 的目录树都读取失败（扇区起点可能不对）"
+            }
+        })
     }
 
     /// 路径 → 各 session 的版本；父路径 → 所有子路径的并集。
@@ -249,47 +269,24 @@ final class DiscBrowserModel: ObservableObject {
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂；成功回调关浏览器（盘没了，内容过期）。
     func eject(onDone: @escaping (Bool) -> Void) {
         guard let bsd = bsdName, !busy else { return }
-        busy = true
-        error = nil
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                _ = try DiscReader.eject(bsdName: bsd)
-                DispatchQueue.main.async {
-                    self?.busy = false
-                    onDone(true)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self?.busy = false
-                    self?.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                    onDone(false)
-                }
-            }
-        }
+        runBackground(clearStatus: false, work: {
+            _ = try DiscReader.eject(bsdName: bsd)
+        }, onSuccess: { _ in
+            onDone(true)
+        }, onFailure: {
+            onDone(false)
+        })
     }
 
     /// 解挂按钮：解挂成功后就地重读（macOS 约 1s 内可能自动重挂，读失败会如实报错）。
     func unmount() {
-        guard let bsd = bsdName else { return }
-        busy = true
-        error = nil
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                try DiscReader.unmountDisk(bsdName: bsd)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.busy = false
-                    self.refreshMounted()
-                    self.load()
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.busy = false
-                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                }
-            }
-        }
+        guard let bsd = bsdName, !busy else { return }
+        runBackground(work: {
+            try DiscReader.unmountDisk(bsdName: bsd)
+        }, onSuccess: { _ in
+            self.refreshMounted()
+            self.load()
+        })
     }
 
     // MARK: - 导出
@@ -323,34 +320,20 @@ final class DiscBrowserModel: ObservableObject {
         panel.prompt = "导出到这里"
         panel.message = "选择导出目标文件夹（最新版本按原路径；旧版本按 session 分目录）"
         guard panel.runModal() == .OK, let dest = panel.urls.first else { return }
-        busy = true
-        error = nil
-        statusLine = nil
         let total = jobs.reduce(0) { $0 + $1.paths.count }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                guard let self else { return }
-                for job in jobs {
-                    guard let lba = self.sessionLba[job.session] else {
-                        throw EngineError.discReadFailed("session \(job.session) 的起始扇区未知，无法导出")
-                    }
-                    let dir = job.subdir.isEmpty
-                        ? dest.path
-                        : (dest.path as NSString).appendingPathComponent(job.subdir)
-                    try DiscReader.extract(target: target.path, startLba: lba, items: job.paths, to: dir)
+        runBackground(work: {
+            for job in jobs {
+                guard let lba = self.sessionLba[job.session] else {
+                    throw EngineError.discReadFailed("session \(job.session) 的起始扇区未知，无法导出")
                 }
-                DispatchQueue.main.async {
-                    self.busy = false
-                    self.statusLine = "已导出 \(total) 项 → \(dest.path)"
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.busy = false
-                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                }
+                let dir = job.subdir.isEmpty
+                    ? dest.path
+                    : (dest.path as NSString).appendingPathComponent(job.subdir)
+                try DiscReader.extract(target: target.path, startLba: lba, items: job.paths, to: dir)
             }
-        }
+        }, onSuccess: { _ in
+            self.statusLine = "已导出 \(total) 项 → \(dest.path)"
+        })
     }
 
     /// 按 session 查看的导出：当前 session、选中项同构拷出。
@@ -364,26 +347,12 @@ final class DiscBrowserModel: ObservableObject {
         panel.prompt = "导出到这里"
         panel.message = "选择导出目标文件夹"
         guard panel.runModal() == .OK, let dest = panel.urls.first else { return }
-        busy = true
-        error = nil
-        statusLine = nil
         let items = selection.sorted()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                try DiscReader.extract(target: target.path, startLba: lba, items: items, to: dest.path)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.busy = false
-                    self.statusLine = "已导出 \(items.count) 项 → \(dest.path)"
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.busy = false
-                    self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                }
-            }
-        }
+        runBackground(work: {
+            try DiscReader.extract(target: target.path, startLba: lba, items: items, to: dest.path)
+        }, onSuccess: { _ in
+            self.statusLine = "已导出 \(items.count) 项 → \(dest.path)"
+        })
     }
 
     /// "2026.10.16.104241" → "2026-10-16 10:42"

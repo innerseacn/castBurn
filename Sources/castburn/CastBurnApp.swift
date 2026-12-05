@@ -10,6 +10,11 @@ import SwiftUI
 import AppKit
 import CastBurnEngine
 
+/// GUI 错误文案的唯一收敛点（票 #09）：引擎抛错 → 展示文本。
+func guiErrorText(_ error: Error) -> String {
+    (error as? LocalizedError)?.errorDescription ?? "\(error)"
+}
+
 // MARK: - 应用状态
 
 final class AppModel: ObservableObject {
@@ -26,6 +31,8 @@ final class AppModel: ObservableObject {
     @Published var engineChoice: EngineChoice = .auto
     /// 是否显示读盘浏览器（本环境 CLT 缺 SwiftUIMacros 插件，@State 编译不过，状态统一放 ObservableObject）
     @Published var showBrowser = false
+    /// 弹出中（防重复点击）
+    @Published var ejecting = false
 
     private var pollTimer: Timer?
 
@@ -91,9 +98,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 弹出中（防重复点击）
-    @Published var ejecting = false
-
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
     func ejectDisc() {
         guard let bsd = selectedBsd, !canBurn, !ejecting,
@@ -101,16 +105,16 @@ final class AppModel: ObservableObject {
         ejecting = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let what = try DiscReader.eject(bsdName: bsd)
+                let outcome = try DiscReader.eject(bsdName: bsd)
                 DispatchQueue.main.async {
                     self.ejecting = false
                     self.lastError = nil
-                    self.success = "光盘\(what)"
+                    self.success = outcome == .unmountedAndEjected ? "光盘已解挂并弹出" : "光盘已弹出"
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.ejecting = false
-                    self.lastError = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    self.lastError = guiErrorText(error)
                 }
             }
         }
