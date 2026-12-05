@@ -1,7 +1,7 @@
 # 待刻录文件/目录列表视觉优化（先出原型）
 
 Type: prototype
-Status: open
+Status: claimed
 
 ## 需求
 
@@ -30,3 +30,10 @@ Status: open
 ## Comments
 
 - 2026-12-06 用户开票：票 #06 落码后反馈列表太丑，要求先出原型讨论视觉优化方向。
+- 2026-12-06 原型完成：`Sources/castburn/PendingListPrototype.swift`（PROTOTYPE 标注，一次性，不进正式代码）。运行：`CASTBURN_PENDING_PROTOTYPE=1 ./experiments/run-gui-bundle.sh`，初始变体 `CASTBURN_PENDING_VARIANT=A|B|C`（缺省 A）；底部浮条 ←/→ 或键盘方向键切换，右侧面板列出各变体设计取舍与待讨论问题。
+  - A 紧凑树形大纲：顶层卡片背景 + 子项逐层缩进小字（票 #06 现状的精致版，作对比基线）
+  - B 分组卡片：2 列网格，每个顶层条目一张卡，目录内容只露前 3 项摘要、可展开，子项只读
+  - C 左右分栏：左侧顶层清单 + 右侧选中项内容面板，完整树与元信息在右侧，彻底分离内外
+  - 合成数据，删除只改原型状态；`pendingFiles` 语义与目录整体写入不变。
+  - `swift build` + `swift run selftest`（94 项）全绿；三变体截图 `experiments/work/pending-proto-A.png`、`pending-proto-B.png`、`pending-proto-C.png`。
+  - 待用户选定变体 → 另开落码票；原型代码与 dev hook 在落码后删除。

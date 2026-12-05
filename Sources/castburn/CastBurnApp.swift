@@ -202,7 +202,10 @@ struct ContentView: View {
     }
 
     var body: some View {
-        if model.showBrowser {
+        // 开发钩子：待刻录列表视觉原型（票 #11）
+        if ProcessInfo.processInfo.environment["CASTBURN_PENDING_PROTOTYPE"] != nil {
+            PendingListPrototypeView(initial: ProcessInfo.processInfo.environment["CASTBURN_PENDING_VARIANT"])
+        } else if model.showBrowser {
             DiscBrowserView(bsdName: model.selectedBsd) {
                 model.showBrowser = false
             }
