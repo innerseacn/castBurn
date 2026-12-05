@@ -355,6 +355,8 @@ struct PendingEntryView: View {
     let isDisabled: Bool
     let onRemove: (URL) -> Void
     let isTopLevel: Bool
+    /// 层级深度：顶层 0，目录内子项逐层 +1（票 #06：与顶层条目视觉区分）。
+    var depth: Int = 0
 
     var body: some View {
         if Self.isDirectory(url) {
@@ -370,7 +372,8 @@ struct PendingEntryView: View {
                                      expandedDirs: expandedDirs,
                                      isDisabled: isDisabled,
                                      onRemove: onRemove,
-                                     isTopLevel: false)
+                                     isTopLevel: false,
+                                     depth: depth + 1)
                 }
             } label: {
                 rowContent(isDirectory: true)
@@ -383,8 +386,11 @@ struct PendingEntryView: View {
     private func rowContent(isDirectory: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: isDirectory ? "folder" : "doc")
+                .font(isTopLevel ? .callout : .caption)
                 .foregroundStyle(isDirectory ? Color.accentColor : Color.secondary)
-            Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            Text(url.lastPathComponent)
+                .lineLimit(1).truncationMode(.middle)
+                .font(isTopLevel ? .callout : .caption)
             Spacer()
             if isTopLevel {
                 Button {
@@ -398,7 +404,12 @@ struct PendingEntryView: View {
                 .help("从待刻录列表移除")
             }
         }
-        .font(.callout)
+        .foregroundStyle(isTopLevel ? Color.primary : Color.secondary)
+        .padding(.leading, CGFloat(depth * 16))
+        .padding(.vertical, 3)
+        .padding(.horizontal, 5)
+        .background(isTopLevel ? Color.secondary.opacity(0.08) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 
     /// 依赖文件系统，非纯函数；放 GUI 层，不进引擎 selftest。
@@ -446,7 +457,7 @@ struct DropZone: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 180)
+                .frame(maxHeight: 260)
                 Text("目录内文件仅供查看；删除请移除整个目录。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)

@@ -22,7 +22,7 @@ Status: resolved
 用户确认语义：**目录只读展示，仅顶层可删**——展开只是核对将要写入的内容，删除按钮只作用于顶层文件/文件夹；刻录输入 `pendingFiles` 不变，目录仍整体写入（盘内保留原目录结构）。
 
 - `AppModel`：`pendingFiles` 仍是顶层 URL；新增 `expandedPendingDirs` 与 `removeFile(_:)`。
-- `DropZone` / `PendingEntryView`（`Sources/castburn/CastBurnApp.swift`）：顶层行带删除按钮；目录用 `DisclosureGroup` 递归展开子树（目录在前、按名排序），子项只读、无删除按钮；列表加 `ScrollView` 限高并标注「目录内文件仅供查看；删除请移除整个目录」。
+- `DropZone` / `PendingEntryView`（`Sources/castburn/CastBurnApp.swift`）：顶层行带删除按钮与浅色卡片背景、较大字号；目录用 `DisclosureGroup` 递归展开子树（目录在前、按名排序），子项按 `depth` 缩进、小字浅色、只读且无删除按钮（用户反馈「目录内容和目录外内容在一排」后补的视觉区分）；列表加 `ScrollView` 限高并标注「目录内文件仅供查看；删除请移除整个目录」。
 - 目录枚举用 `FileManager`（依赖文件系统，非纯函数，放 GUI 层，不进引擎 selftest）。
 - 验收：`swift build` + `swift run selftest`（94 项）全绿；GUI 截图 `experiments/work/ticket06-list.png`、`ticket06-nested.png` 验证单层与递归展开、删除按钮仅在顶层。
 
