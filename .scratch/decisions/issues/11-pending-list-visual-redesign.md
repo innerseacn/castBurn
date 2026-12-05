@@ -1,7 +1,7 @@
 # 待刻录文件/目录列表视觉优化（先出原型）
 
 Type: prototype
-Status: claimed
+Status: resolved
 
 ## 需求
 
@@ -37,3 +37,4 @@ Status: claimed
   - 合成数据，删除只改原型状态；`pendingFiles` 语义与目录整体写入不变。
   - `swift build` + `swift run selftest`（94 项）全绿；三变体截图 `experiments/work/pending-proto-A.png`、`pending-proto-B.png`、`pending-proto-C.png`。
   - 待用户选定变体 → 另开落码票；原型代码与 dev hook 在落码后删除。
+- 2026-12-06 用户选定 **C 左右分栏**，落码见票 #12（已完成）。原型 `PendingListPrototype.swift` 与 `CASTBURN_PENDING_PROTOTYPE` 钩子已删除；本票 resolved。

@@ -24,6 +24,8 @@ final class AppModel: ObservableObject {
     @Published var pendingFiles: [URL] = []
     /// 待刻录列表里展开的目录（票 #06：目录内部只读展示，删除只作用于顶层）。
     @Published var expandedPendingDirs: Set<String> = []
+    /// 左右分栏当前选中的顶层条目 path（票 #12）。
+    @Published var selectedPending: String?
     @Published var burn: (any BurnRunning)?
     @Published var burnProgress: BurnOperation.Progress?
     @Published var lastError: String?
@@ -105,6 +107,15 @@ final class AppModel: ObservableObject {
     func removeFile(_ url: URL) {
         pendingFiles.removeAll { $0 == url }
         expandedPendingDirs.remove(url.path)
+        if selectedPending == url.path { selectedPending = nil }
+    }
+
+    func selectPending(_ url: URL) {
+        selectedPending = url.path
+    }
+
+    var selectedPendingItem: URL? {
+        pendingFiles.first { $0.path == selectedPending }
     }
 
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
@@ -166,6 +177,8 @@ final class AppModel: ObservableObject {
             }
             burnProgress = burn?.progress
             pendingFiles = []
+            selectedPending = nil
+            expandedPendingDirs = []
             lastError = nil
             success = nil
         } catch {
@@ -202,10 +215,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        // 开发钩子：待刻录列表视觉原型（票 #11）
-        if ProcessInfo.processInfo.environment["CASTBURN_PENDING_PROTOTYPE"] != nil {
-            PendingListPrototypeView(initial: ProcessInfo.processInfo.environment["CASTBURN_PENDING_VARIANT"])
-        } else if model.showBrowser {
+        if model.showBrowser {
             DiscBrowserView(bsdName: model.selectedBsd) {
                 model.showBrowser = false
             }
@@ -252,12 +262,14 @@ struct ContentView: View {
 
             DropZone(
                 files: model.pendingFiles,
+                selected: $model.selectedPending,
                 expandedDirs: $model.expandedPendingDirs,
                 isDisabled: model.canBurn,
                 onDrop: { model.addFiles($0); return true },
                 onPick: { model.addFiles($0); return true },
+                onSelect: { model.selectPending($0) },
                 onRemove: { model.removeFile($0) },
-                onClear: { model.pendingFiles = []; model.expandedPendingDirs = [] },
+                onClear: { model.pendingFiles = []; model.selectedPending = nil; model.expandedPendingDirs = [] },
                 startAction: { model.startBurn() }
             )
 
@@ -350,79 +362,86 @@ struct StatusCard: View {
     }
 }
 
-/// 待刻录列表的一行（票 #06）：顶层可删除；目录可展开查看内部层级，但内部只读。
-/// 目录整体写入是刻录语义，展开仅供核对，不动 `pendingFiles`。
-struct PendingEntryView: View {
+/// 左侧顶层条目行（票 #12）：点击选中，× 删除。
+struct PendingListRow: View {
     let url: URL
-    let expandedDirs: Binding<Set<String>>
+    let isSelected: Bool
     let isDisabled: Bool
-    let onRemove: (URL) -> Void
-    let isTopLevel: Bool
-    /// 层级深度：顶层 0，目录内子项逐层 +1（票 #06：与顶层条目视觉区分）。
-    var depth: Int = 0
+    let onSelect: () -> Void
+    let onRemove: () -> Void
 
     var body: some View {
-        if Self.isDirectory(url) {
+        HStack(spacing: 7) {
+            Image(systemName: url.hasDirectoryPath ? "folder.fill" : "doc")
+                .foregroundStyle(url.hasDirectoryPath ? Color.accentColor : Color.secondary)
+            Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button { onRemove() } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .help("从待刻录列表移除")
+        }
+        .font(.callout)
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+    }
+}
+
+/// 右侧目录树的只读行（票 #12）：递归展开，子项无删除按钮。
+struct PendingTreeRow: View {
+    let url: URL
+    let expandedDirs: Binding<Set<String>>
+    let depth: Int
+
+    var body: some View {
+        if Self.isDirectory(url) && !Self.children(of: url).isEmpty {
             DisclosureGroup(isExpanded: Binding(
                 get: { expandedDirs.wrappedValue.contains(url.path) },
-                set: { expanded in
-                    if expanded { expandedDirs.wrappedValue.insert(url.path) }
+                set: { on in
+                    if on { expandedDirs.wrappedValue.insert(url.path) }
                     else { expandedDirs.wrappedValue.remove(url.path) }
                 }
             )) {
                 ForEach(Self.children(of: url), id: \.path) { child in
-                    PendingEntryView(url: child,
-                                     expandedDirs: expandedDirs,
-                                     isDisabled: isDisabled,
-                                     onRemove: onRemove,
-                                     isTopLevel: false,
-                                     depth: depth + 1)
+                    PendingTreeRow(url: child, expandedDirs: expandedDirs, depth: depth + 1)
                 }
             } label: {
-                rowContent(isDirectory: true)
+                rowLabel
             }
         } else {
-            rowContent(isDirectory: false)
+            rowLabel
         }
     }
 
-    private func rowContent(isDirectory: Bool) -> some View {
+    private var rowLabel: some View {
         HStack(spacing: 6) {
-            Image(systemName: isDirectory ? "folder" : "doc")
-                .font(isTopLevel ? .callout : .caption)
-                .foregroundStyle(isDirectory ? Color.accentColor : Color.secondary)
-            Text(url.lastPathComponent)
-                .lineLimit(1).truncationMode(.middle)
-                .font(isTopLevel ? .callout : .caption)
+            Image(systemName: Self.isDirectory(url) ? "folder" : "doc")
+                .font(.caption)
+                .foregroundStyle(Self.isDirectory(url) ? Color.accentColor : Color.secondary)
+            Text(url.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
-            if isTopLevel {
-                Button {
-                    onRemove(url)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(isDisabled)
-                .help("从待刻录列表移除")
+            if !Self.isDirectory(url) {
+                Text(Self.sizeText(url))
+                    .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
             }
         }
-        .foregroundStyle(isTopLevel ? Color.primary : Color.secondary)
         .padding(.leading, CGFloat(depth * 16))
-        .padding(.vertical, 3)
-        .padding(.horizontal, 5)
-        .background(isTopLevel ? Color.secondary.opacity(0.08) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .padding(.vertical, 2)
     }
 
     /// 依赖文件系统，非纯函数；放 GUI 层，不进引擎 selftest。
-    private static func isDirectory(_ url: URL) -> Bool {
+    static func isDirectory(_ url: URL) -> Bool {
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
         return isDir.boolValue
     }
 
-    private static func children(of url: URL) -> [URL] {
+    static func children(of url: URL) -> [URL] {
         guard isDirectory(url),
               let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return [] }
         return names.map { url.appendingPathComponent($0) }
@@ -431,67 +450,147 @@ struct PendingEntryView: View {
                 return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
             }
     }
+
+    static func sizeText(_ url: URL) -> String {
+        guard let num = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: num.int64Value, countStyle: .file)
+    }
 }
 
-struct DropZone: View {
-    let files: [URL]
+/// 右侧内容面板（票 #12 变体 C）：目录显示完整树，文件显示信息。
+struct PendingDetailPanel: View {
+    let url: URL
     let expandedDirs: Binding<Set<String>>
     let isDisabled: Bool
-    let onDrop: ([URL]) -> Bool
-    let onPick: ([URL]) -> Bool
-    let onRemove: (URL) -> Void
-    let onClear: () -> Void
+    let onRemove: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            if files.isEmpty {
-                Text("拖入文件 / 文件夹到这里")
-                    .foregroundStyle(.secondary)
-            } else {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: url.hasDirectoryPath ? "folder.fill" : "doc")
+                    .font(.title2)
+                    .foregroundStyle(url.hasDirectoryPath ? Color.accentColor : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(url.lastPathComponent).font(.title3.weight(.semibold))
+                    Text(url.hasDirectoryPath
+                         ? "目录 · \(PendingTreeRow.children(of: url).count) 个顶层子项"
+                         : "文件 · \(PendingTreeRow.sizeText(url))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("移除", action: onRemove).font(.caption).disabled(isDisabled)
+            }
+            Divider()
+            if url.hasDirectoryPath {
+                Text("目录内容（只读，随目录整体写入）").font(.caption).foregroundStyle(.secondary)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(files, id: \.path) { u in
-                            PendingEntryView(url: u,
-                                             expandedDirs: expandedDirs,
-                                             isDisabled: isDisabled,
-                                             onRemove: onRemove,
-                                             isTopLevel: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(PendingTreeRow.children(of: url), id: \.path) { child in
+                            PendingTreeRow(url: child, expandedDirs: expandedDirs, depth: 0)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 260)
-                Text("目录内文件仅供查看；删除请移除整个目录。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button("清空列表", action: onClear)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("文件信息").font(.caption).foregroundStyle(.secondary)
+                    Text("大小：\(PendingTreeRow.sizeText(url))").font(.callout)
+                    Text("类型：\(url.pathExtension.isEmpty ? "无扩展名" : url.pathExtension.uppercased())")
                         .font(.callout)
-                        .disabled(isDisabled)
-                    Spacer()
+                    Text("刻录时作为单个文件写入，盘内保留原文件名。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+    }
+}
 
-            HStack {
-                Button("选择文件…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = true
-                    panel.canChooseDirectories = true
-                    panel.allowsMultipleSelection = true
-                    if panel.runModal() == .OK {
-                        onPick(panel.urls)
+struct DropZone: View {
+    let files: [URL]
+    let selected: Binding<String?>
+    let expandedDirs: Binding<Set<String>>
+    let isDisabled: Bool
+    let onDrop: ([URL]) -> Bool
+    let onPick: ([URL]) -> Bool
+    let onSelect: (URL) -> Void
+    let onRemove: (URL) -> Void
+    let onClear: () -> Void
+
+    private var selectedItem: URL? { files.first { $0.path == selected.wrappedValue } }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                // 左：顶层条目清单
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("待刻录（\(files.count)）")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    if files.isEmpty {
+                        Text("拖入文件 / 文件夹到这里")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(files, id: \.path) { u in
+                                    PendingListRow(url: u,
+                                                   isSelected: selected.wrappedValue == u.path,
+                                                   isDisabled: isDisabled,
+                                                   onSelect: { onSelect(u) },
+                                                   onRemove: { onRemove(u) })
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    Button("选择文件…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = true
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = true
+                        if panel.runModal() == .OK {
+                            onPick(panel.urls)
+                        }
+                    }
+                    .font(.caption)
+                    .disabled(isDisabled)
+                }
+                .frame(width: 230)
+
+                // 右：选中项内容面板（票 #12 变体 C）
+                Group {
+                    if let item = selectedItem {
+                        PendingDetailPanel(url: item,
+                                           expandedDirs: expandedDirs,
+                                           isDisabled: isDisabled,
+                                           onRemove: { onRemove(item) })
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "hand.point.left").font(.title2).foregroundStyle(.tertiary)
+                            Text("从左侧选择条目查看内容").font(.callout).foregroundStyle(.secondary)
+                            Text("目录内容只读，随目录整体写入。").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .disabled(isDisabled)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.secondary.opacity(0.05)))
+            }
+            .frame(minHeight: 220)
 
+            HStack {
+                Button("清空列表", action: onClear)
+                    .font(.callout)
+                    .disabled(isDisabled || files.isEmpty)
                 Spacer()
-
-                Button("拷贝到光盘") {
-                    // 由外层视图处理（见下方 .onReceive 简化：直接回调）
-                    startAction?()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isDisabled || files.isEmpty)
+                Button("拷贝到光盘") { startAction?() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isDisabled || files.isEmpty)
             }
         }
         .padding(14)
