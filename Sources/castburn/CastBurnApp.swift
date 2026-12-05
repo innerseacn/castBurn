@@ -22,6 +22,8 @@ final class AppModel: ObservableObject {
     @Published var selectedBsd: String?
     @Published var discStatus: DiscStatus = DiscStatus(kind: .noDrive)
     @Published var pendingFiles: [URL] = []
+    /// 待刻录列表里展开的目录（票 #06：目录内部只读展示，删除只作用于顶层）。
+    @Published var expandedPendingDirs: Set<String> = []
     @Published var burn: (any BurnRunning)?
     @Published var burnProgress: BurnOperation.Progress?
     @Published var lastError: String?
@@ -96,6 +98,13 @@ final class AppModel: ObservableObject {
         for u in urls where !pendingFiles.contains(u) {
             pendingFiles.append(u)
         }
+    }
+
+    /// 移除一个顶层条目（票 #06）。目录内部文件仅供查看，仍随目录整体写入；
+    /// 这里只改 `pendingFiles`，刻录输入语义不变。
+    func removeFile(_ url: URL) {
+        pendingFiles.removeAll { $0 == url }
+        expandedPendingDirs.remove(url.path)
     }
 
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
@@ -240,10 +249,12 @@ struct ContentView: View {
 
             DropZone(
                 files: model.pendingFiles,
+                expandedDirs: $model.expandedPendingDirs,
                 isDisabled: model.canBurn,
                 onDrop: { model.addFiles($0); return true },
                 onPick: { model.addFiles($0); return true },
-                onClear: { model.pendingFiles = [] },
+                onRemove: { model.removeFile($0) },
+                onClear: { model.pendingFiles = []; model.expandedPendingDirs = [] },
                 startAction: { model.startBurn() }
             )
 
@@ -336,11 +347,85 @@ struct StatusCard: View {
     }
 }
 
+/// 待刻录列表的一行（票 #06）：顶层可删除；目录可展开查看内部层级，但内部只读。
+/// 目录整体写入是刻录语义，展开仅供核对，不动 `pendingFiles`。
+struct PendingEntryView: View {
+    let url: URL
+    let expandedDirs: Binding<Set<String>>
+    let isDisabled: Bool
+    let onRemove: (URL) -> Void
+    let isTopLevel: Bool
+
+    var body: some View {
+        if Self.isDirectory(url) {
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedDirs.wrappedValue.contains(url.path) },
+                set: { expanded in
+                    if expanded { expandedDirs.wrappedValue.insert(url.path) }
+                    else { expandedDirs.wrappedValue.remove(url.path) }
+                }
+            )) {
+                ForEach(Self.children(of: url), id: \.path) { child in
+                    PendingEntryView(url: child,
+                                     expandedDirs: expandedDirs,
+                                     isDisabled: isDisabled,
+                                     onRemove: onRemove,
+                                     isTopLevel: false)
+                }
+            } label: {
+                rowContent(isDirectory: true)
+            }
+        } else {
+            rowContent(isDirectory: false)
+        }
+    }
+
+    private func rowContent(isDirectory: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: isDirectory ? "folder" : "doc")
+                .foregroundStyle(isDirectory ? Color.accentColor : Color.secondary)
+            Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if isTopLevel {
+                Button {
+                    onRemove(url)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
+                .help("从待刻录列表移除")
+            }
+        }
+        .font(.callout)
+    }
+
+    /// 依赖文件系统，非纯函数；放 GUI 层，不进引擎 selftest。
+    private static func isDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        return isDir.boolValue
+    }
+
+    private static func children(of url: URL) -> [URL] {
+        guard isDirectory(url),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return [] }
+        return names.map { url.appendingPathComponent($0) }
+            .sorted { a, b in
+                if isDirectory(a) != isDirectory(b) { return isDirectory(a) }
+                return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+            }
+    }
+}
+
 struct DropZone: View {
     let files: [URL]
+    let expandedDirs: Binding<Set<String>>
     let isDisabled: Bool
     let onDrop: ([URL]) -> Bool
     let onPick: ([URL]) -> Bool
+    let onRemove: (URL) -> Void
     let onClear: () -> Void
 
     var body: some View {
@@ -349,17 +434,28 @@ struct DropZone: View {
                 Text("拖入文件 / 文件夹到这里")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(files, id: \.path) { u in
-                    HStack {
-                        Image(systemName: u.hasDirectoryPath ? "folder" : "doc")
-                        Text(u.lastPathComponent).lineLimit(1)
-                        Spacer()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(files, id: \.path) { u in
+                            PendingEntryView(url: u,
+                                             expandedDirs: expandedDirs,
+                                             isDisabled: isDisabled,
+                                             onRemove: onRemove,
+                                             isTopLevel: true)
+                        }
                     }
-                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button("清空列表", action: onClear)
-                    .font(.callout)
-                    .disabled(isDisabled)
+                .frame(maxHeight: 180)
+                Text("目录内文件仅供查看；删除请移除整个目录。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("清空列表", action: onClear)
+                        .font(.callout)
+                        .disabled(isDisabled)
+                    Spacer()
+                }
             }
 
             HStack {
