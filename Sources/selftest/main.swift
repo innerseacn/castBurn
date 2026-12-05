@@ -180,6 +180,12 @@ check("deviceShortName 镜像路径返回 nil", DiscReader.deviceShortName("/tmp
 check("deviceShortName stdio: 返回 nil", DiscReader.deviceShortName("stdio:/tmp/x.iso") == nil)
 check("deviceShortName 非设备名（disk4s1）返回 nil", DiscReader.deviceShortName("/dev/disk4s1") == nil)
 
+// 设备节点归一化（票 #08）：diskutil 节点，与 deviceShortName 的 rdisk→disk 归一用途不同
+check("diskNode：disk4 → /dev/disk4", DiscReader.diskNode(bsdName: "disk4") == "/dev/disk4")
+check("diskNode：/dev/disk4 幂等", DiscReader.diskNode(bsdName: "/dev/disk4") == "/dev/disk4")
+check("diskNode：/dev/rdisk4 保持原始设备", DiscReader.diskNode(bsdName: "/dev/rdisk4") == "/dev/rdisk4")
+check("diskNode：空串 → /dev/（既定行为）", DiscReader.diskNode(bsdName: "") == "/dev/")
+
 // mount(8) 解析：光盘挂的是整盘节点 /dev/disk4（无 s0），只认 diskNs* 会把「挂着」当「没挂」
 check("mountPoint 整盘节点（光盘实际形态）",
       DiscReader.mountPoint(inMountLine: "/dev/disk4 on /Volumes/刻录 (cd9660, local, read-only)",

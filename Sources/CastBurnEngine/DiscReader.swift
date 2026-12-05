@@ -382,6 +382,14 @@ public enum DiscReader {
         }
     }
 
+    // MARK: - 设备节点（纯函数）
+
+    /// BSD 设备名归一为 diskutil 节点：`disk4` → `/dev/disk4`；已有 `/dev/` 前缀幂等，
+    /// `rdisk` 原始设备保持原样（diskutil 也接受）。mountPoint / unmountDisk / eject 共用（票 #08）。
+    public static func diskNode(bsdName: String) -> String {
+        bsdName.hasPrefix("/dev/") ? bsdName : "/dev/\(bsdName)"
+    }
+
     // MARK: - 挂载状态（GUI 读盘前提示用）
 
     /// mount(8) 一行 → 挂载点；仅当该行挂的是 `disk4` 本身或其分片 `disk4s0`。
@@ -390,8 +398,7 @@ public enum DiscReader {
     public static func mountPoint(inMountLine line: String, disk: String) -> String? {
         guard let onRange = line.range(of: " on ") else { return nil }
         let node = String(line[line.startIndex..<onRange.lowerBound])
-        let short = disk.replacingOccurrences(of: "/dev/", with: "")
-        let expected = "/dev/\(short)"
+        let expected = diskNode(bsdName: disk)
         let isSlice = node.range(of: "^\(expected)s[0-9]+$", options: .regularExpression) != nil
         guard node == expected || isSlice else { return nil }
         let rest = line[onRange.upperBound...]
@@ -414,7 +421,7 @@ public enum DiscReader {
 
     /// 解挂整个设备（GUI 的「按钮直接解挂」，同 坑 15 的 waiti 前置操作）。
     public static func unmountDisk(bsdName: String) throws {
-        let node = bsdName.hasPrefix("/dev/") ? bsdName : "/dev/\(bsdName)"
+        let node = diskNode(bsdName: bsdName)
         let r = try run(exe: "/usr/sbin/diskutil", args: ["unmountDisk", node])
         guard r.status == 0 else {
             throw EngineError.discReadFailed(RouteB.tail(r.output))
@@ -429,7 +436,7 @@ public enum DiscReader {
             try unmountDisk(bsdName: bsdName)
             unmounted = true
         }
-        let node = bsdName.hasPrefix("/dev/") ? bsdName : "/dev/\(bsdName)"
+        let node = diskNode(bsdName: bsdName)
         let r = try run(exe: "/usr/sbin/diskutil", args: ["eject", node])
         guard r.status == 0 else {
             throw EngineError.ejectFailed(RouteB.tail(r.output))

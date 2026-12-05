@@ -17,7 +17,7 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agen
 ## 常用命令
 
 ```bash
-swift build && swift run selftest   # 唯一验证链：编译 + 90 项纯函数断言（无需光驱，退出码 0/1）
+swift build && swift run selftest   # 唯一验证链：编译 + 94 项纯函数断言（无需光驱，退出码 0/1）
 swift run castburn                  # GUI（终端进程，SwiftUI WindowGroup）
 swift run castburn-probe devices    # 列出刻录设备与盘状态
 swift run castburn-probe caps       # 设备写能力键（CanWrite*/Strategy/Profile），判断框架/光驱支持什么
