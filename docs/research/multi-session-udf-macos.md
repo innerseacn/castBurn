@@ -60,7 +60,7 @@
    - ③ 往同一盘写第二个 session（volume descriptor 序号延续）
    三个都绿，架构定案；任何一个红，回退评估 `cdrtools`。
 2. **引擎层**：CDBOW 用 Swift 薄封装（Objective-C interop，CF 类型桥接）。UI 不直接碰 DiscRecording。
-3. **GUI 后行**：原型绿了再开 SwiftUI 界面（盘状态 + 拖拽拷贝 + 追刻进度），对应 CONTEXT.md 的"拷贝文件"单一动词。
+3. **GUI 后行**：原型绿了再开 SwiftUI 界面（盘状态 + 拖拽拷贝 + 追刻进度），对应 GLOSSARY.md 的"拷贝文件"单一动词。
 4. **验收门槛**：v1 验收 = Mac 上可写可追刻 + Windows 可读；"Windows 可继续追刻"作预期行为、有 Windows 机器时补测。
 
 ## 待办（需外网/真机）

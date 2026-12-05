@@ -351,13 +351,19 @@ struct DropZone: View {
         )
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             // 等所有 provider 加载完再回调（旧实现固定等 0.1s，慢盘上会丢文件）
+            // macOS 26 实测：loadItem(forTypeIdentifier:) 对 public.file-url 返回 Data（URL 字符串）
+            // 而非 URL 对象，`item as? URL` 恒 nil → 文件静默丢失；
+            // loadFileRepresentation 返回临时副本（文件名字面 "file URL"，随后被清理，烧录时文件消失）
+            // → 用 loadDataRepresentation 取原始路径字符串
             let group = DispatchGroup()
             let lock = NSLock()
             var urls = [URL]()
             for p in providers {
                 group.enter()
-                p.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                    if let url = item as? URL {
+                p.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
+                    if let data,
+                       let s = String(data: data, encoding: .utf8),
+                       let url = URL(string: s) {
                         lock.lock()
                         urls.append(url)
                         lock.unlock()

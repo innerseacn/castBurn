@@ -12,7 +12,7 @@ Default five-role vocabulary; label strings equal the role names. See `docs/agen
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
 ## 常用命令
 
@@ -34,7 +34,7 @@ swift run castburn-probe devaddr    # 诊断：设备 → dev=IODVDServices/N �
 ```
 
 - 本机 CLT（Apple Swift 6.3.3）**没有** XCTest / swift-testing：无 Xcode.app，CLT 无对应 swiftmodule，`xcrun --find xctest` 失败 → 不建 `Tests/`、不建 testTarget，断言写进 `Sources/selftest/main.swift`。规格 `docs/specs/castburn-v1.md` 目录树里画的 `Tests/CastBurnEngineTests/` 不存在，以 selftest 为准。
-- 没有 lint / typecheck / CI / 格式化配置（仓库根只有 `Package.swift`、`README.md`、`CONTEXT.md`、`AGENTS.md`、`docs/`、`Sources/`、`plans/`），别去找。
+- 没有 lint / typecheck / CI / 格式化配置（仓库根只有 `Package.swift`、`README.md`、`GLOSSARY.md`、`AGENTS.md`、`docs/`、`Sources/`、`plans/`），别去找。
 - 真机实验（刻盘）前必须 `swift build` + `swift run selftest` 全绿。
 
 ## 架构易错点
@@ -198,3 +198,5 @@ swift run castburn-probe devaddr    # 诊断：设备 → dev=IODVDServices/N �
     避免：`prepareReadTarget` 在 dump 前用 1 扇区 readcd 探测驱动器自报末端（失败且盘挂着 → 解挂重试一次），与 CDBOW 值取 min（`DiscImage.effectiveEndSector` 纯函数）；dump 前探测失败时 `dump` 内有事后兜底——从 readcd.log 解析 `Capacity:`/`Sectorsize:`（`DiscImage.capacityEndSector`），size 恰等于驱动器自报末端即接受为完整镜像（缓存文件名按钳制后的末端命名）。已关闭盘驱动器报整盘容量（恒 ≥ 数据末端），取 min 无副作用。selftest 78 → 86 项（intField/capacityEndSector/effectiveEndSector）。
 35. **readcd 整段 dump 方案对追刻盘是死的（2026-12-04 实测，坑 34 的后续）**：cdrecord -multi 追刻盘（S1 320s + rzone 预留 + S2 @93952），`readcd sectors=0-94384` 只读出 320s 就停（驱动器自报 `Capacity: 320` 钳死整个读区间，后续 session 直接 0 字节；`sectors=93952-94384` 单读也 0 字节退出码 1）；rzone 预留区直读 EIO 还会卡内核 SCSI 重试 3+ 分钟（`/dev/rdiskN` 读未写区行为不定：有时立即 EIO 有时挂死）。且 `-toc` 只认 PVD 链，rzone 大间隙断链 → 镜像里只检出 S1。
     避免：读真盘改**按 track 分段直读 `/dev/rdiskN`**（`DiscImage.blockRanges` 首 track 钳制 + 后续 track CDBOW 值；`blockRead` 每块 60s 超时、ENOENT 重试——cdrecord/readcd 的 SCSI 访问会触发媒体重枚举，节点短暂消失）→ 零填充拼装稀疏镜像（`assembleImage`）；session 清单 = `-toc` + CDBOW track 起点补漏（`mergeSessions`）；加载/导出统一 `-load lba <startSector>`（与 `-load session N` 等效）。`/dev/rdiskN` 挂载态即可直读已写区（免解挂免 SCSI 独占），`/dev/diskN` 挂载态 EBUSY。selftest 86 → 90 项。
+36. **macOS 26 上 `NSItemProvider.loadItem(forTypeIdentifier: "public.file-url")` 返回 `Data` 而非 `URL`（2026-12-05 实测）**：GUI 拖放文件静默丢失——drop 被接受（onDrop 返回 true、无报错），但 `item as? URL` 恒 nil（item 是 URL 字符串的 `Data`，hex dump 可读 `file:///...`），`pendingFiles` 不变。且 `loadFileRepresentation` 也不能用——返回临时副本（文件名字面 "file URL"、随后被清理，烧录时文件消失）。进程内复现 `experiments/work/drop-load-test.swift`（三 API 对照）。
+    避免：取拖入文件原始路径用 `loadDataRepresentation(forTypeIdentifier: "public.file-url")` + `String(data:encoding:.utf8)` + `URL(string:)`（macOS 11+，app 目标 macOS 14）；别用 `loadItem` 再 `as? URL`（macOS 26 恒 nil），也别用 `loadFileRepresentation`（临时副本）。
