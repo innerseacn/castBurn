@@ -20,6 +20,8 @@ final class DiscBrowserModel: ObservableObject {
     @Published var currentPath = "/"
     @Published var selection: Set<String> = []
     @Published var mountedAt: [String] = []
+    /// 用户收起了「已挂载」提示（票 #03）；顶栏仍保留「解挂」入口。
+    @Published var mountedHintDismissed = false
     @Published var busy = false
     @Published var error: String?
     @Published var statusLine: String?
@@ -264,6 +266,12 @@ struct DiscBrowserView: View {
                 }
                 Button("刷新") { model.load() }
                     .disabled(model.busy && model.sessions.isEmpty)
+                // 挂载态的解挂入口：提示条收起后仍可用；盘挂着时读后续 session 需要先解挂（坑 32）。
+                if !model.mountedAt.isEmpty {
+                    Button("解挂") { model.unmount() }
+                        .disabled(model.busy)
+                        .help("解挂光盘并重读（macOS 只显示第一个 session）")
+                }
                 Button("弹出光盘") {
                     model.eject { ok in
                         if ok { onClose() }
@@ -309,7 +317,7 @@ struct DiscBrowserView: View {
                 .pickerStyle(.menu)
                 .disabled(model.busy)
 
-                if !model.mountedAt.isEmpty {
+                if !model.mountedAt.isEmpty && !model.mountedHintDismissed {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
@@ -318,6 +326,15 @@ struct DiscBrowserView: View {
                         Spacer()
                         Button("解挂并重读") { model.unmount() }
                             .disabled(model.busy)
+                        Button {
+                            model.mountedHintDismissed = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("收起提示（顶栏「解挂」仍可用）")
+                        .accessibilityLabel("不再提示")
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
