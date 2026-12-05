@@ -62,6 +62,28 @@ final class DiscBrowserModel: ObservableObject {
         mountedAt = DiscReader.mountedVolumes(bsdName: bsd)
     }
 
+    /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂；成功回调关浏览器（盘没了，内容过期）。
+    func eject(onDone: @escaping (Bool) -> Void) {
+        guard let bsd = bsdName, !busy else { return }
+        busy = true
+        error = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try DiscReader.eject(bsdName: bsd)
+                DispatchQueue.main.async {
+                    self?.busy = false
+                    onDone(true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.busy = false
+                    self?.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    onDone(false)
+                }
+            }
+        }
+    }
+
     /// 首次进入 / 手动刷新：列 session（默认最新）并读其目录树。
     func load() {
         guard !busy else { return }
@@ -242,6 +264,12 @@ struct DiscBrowserView: View {
                 }
                 Button("刷新") { model.load() }
                     .disabled(model.busy && model.sessions.isEmpty)
+                Button("弹出光盘") {
+                    model.eject { ok in
+                        if ok { onClose() }
+                    }
+                }
+                .disabled(model.busy)
             }
 
             if !model.xorrisoAvailable {

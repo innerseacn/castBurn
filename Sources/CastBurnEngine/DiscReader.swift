@@ -421,6 +421,22 @@ public enum DiscReader {
         }
     }
 
+    /// 弹出光盘（票 #02）：有挂载先解挂（diskutil unmountDisk），再 `diskutil eject`。
+    /// 返回动作描述（供 GUI 展示）。
+    public static func eject(bsdName: String) throws -> String {
+        var unmounted = false
+        if !mountedVolumes(bsdName: bsdName).isEmpty {
+            try unmountDisk(bsdName: bsdName)
+            unmounted = true
+        }
+        let node = bsdName.hasPrefix("/dev/") ? bsdName : "/dev/\(bsdName)"
+        let r = try run(exe: "/usr/sbin/diskutil", args: ["eject", node])
+        guard r.status == 0 else {
+            throw EngineError.ejectFailed(RouteB.tail(r.output))
+        }
+        return unmounted ? "已解挂并弹出" : "已弹出"
+    }
+
     // MARK: - 子进程
 
     static func run(_ args: [String]) throws -> RouteB.RunResult {

@@ -1,7 +1,7 @@
 # 弹出光盘按钮（先出原型）
 
 Type: prototype
-Status: claimed
+Status: resolved
 
 ## 需求
 
@@ -17,6 +17,20 @@ Status: claimed
 
 - 引擎可用 `diskutil eject`（读盘路径已在用 diskutil）；GUI 不 import DiscRecording，走引擎值类型 API。
 - 原型：`prototype` skill，一次性可跑的 UI 草图验证交互，不落正式代码。
+
+## Answer
+
+**选定变体 C**（2026-12-05 用户确认）：
+- 放哪：两处都放（主界面操作行 + 浏览器顶栏），文字按钮
+- 挂载态：自动先解挂再弹出，不二次确认
+- 无盘 / 无光驱：隐藏
+
+落码（main）：
+- 引擎：`DiscReader.eject(bsdName:)`（有挂载先 `diskutil unmountDisk` 再 `diskutil eject`，返回动作描述）+ `EngineError.ejectFailed(String)`
+- 主界面：盘在位（非 noDrive/noMedia）时操作行显示「弹出光盘」，刻录中禁用；成功显示「光盘已弹出/已解挂并弹出」
+- 浏览器：顶栏「弹出光盘」，成功后关浏览器回主界面（盘已出，内容过期）
+- 原型分支：`prototype/eject-button`（throwaway，不进 main）
+- `swift build` + selftest（90 项）全绿
 
 ## Comments
 

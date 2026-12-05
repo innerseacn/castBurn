@@ -91,6 +91,30 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 弹出中（防重复点击）
+    @Published var ejecting = false
+
+    /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
+    func ejectDisc() {
+        guard let bsd = selectedBsd, !canBurn, !ejecting else { return }
+        ejecting = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let what = try DiscReader.eject(bsdName: bsd)
+                DispatchQueue.main.async {
+                    self.ejecting = false
+                    self.lastError = nil
+                    self.success = "光盘\(what)"
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.ejecting = false
+                    self.lastError = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                }
+            }
+        }
+    }
+
     func startBurn() {
         guard let info = selectedDevice else { return }
         guard info.status.kind == .blank || info.status.kind == .appendable else {
@@ -189,11 +213,16 @@ struct ContentView: View {
 
             StatusCard(status: model.discStatus)
 
-            if canBrowse {
+            // 弹出（票 #02 变体 C）：盘在位就显示；挂载态由引擎自动先解挂
+            if model.discStatus.kind != .noDrive && model.discStatus.kind != .noMedia {
                 HStack {
                     Spacer()
-                    Button("浏览光盘内容…") { model.showBrowser = true }
-                        .disabled(model.canBurn)
+                    if canBrowse {
+                        Button("浏览光盘内容…") { model.showBrowser = true }
+                            .disabled(model.canBurn)
+                    }
+                    Button("弹出光盘") { model.ejectDisc() }
+                        .disabled(model.canBurn || model.ejecting)
                 }
             }
 

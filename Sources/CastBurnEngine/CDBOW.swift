@@ -37,6 +37,8 @@ public enum EngineError: LocalizedError {
     case xorrisoMissing
     /// 读盘：xorriso 读取失败（附输出尾部）
     case discReadFailed(String)
+    /// 弹出：diskutil eject 失败（附输出尾部）
+    case ejectFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +68,8 @@ public enum EngineError: LocalizedError {
             return "未找到 xorriso（读盘需要它，请先 brew install xorriso）"
         case .discReadFailed(let detail):
             return "读盘失败: \(detail)"
+        case .ejectFailed(let detail):
+            return "弹出失败: \(detail)"
         }
     }
 }
