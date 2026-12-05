@@ -96,7 +96,8 @@ final class AppModel: ObservableObject {
 
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
     func ejectDisc() {
-        guard let bsd = selectedBsd, !canBurn, !ejecting else { return }
+        guard let bsd = selectedBsd, !canBurn, !ejecting,
+              discStatus.kind != .noDrive, discStatus.kind != .noMedia else { return }
         ejecting = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -180,6 +181,13 @@ struct ContentView: View {
             || ProcessInfo.processInfo.environment["CASTBURN_INDEV"] != nil
     }
 
+    /// 弹出按钮与 AppModel.ejectDisc 共用的门控：盘在位且设备地址可用。
+    private var hasEjectableDisc: Bool {
+        model.selectedBsd != nil
+            && model.discStatus.kind != .noDrive
+            && model.discStatus.kind != .noMedia
+    }
+
     var body: some View {
         if model.showBrowser {
             DiscBrowserView(bsdName: model.selectedBsd) {
@@ -213,14 +221,14 @@ struct ContentView: View {
 
             StatusCard(status: model.discStatus)
 
-            // 弹出（票 #02 变体 C）：盘在位就显示；挂载态由引擎自动先解挂
-            if model.discStatus.kind != .noDrive && model.discStatus.kind != .noMedia {
-                HStack {
-                    Spacer()
-                    if canBrowse {
-                        Button("浏览光盘内容…") { model.showBrowser = true }
-                            .disabled(model.canBurn)
-                    }
+            // 浏览按 canBrowse 独立门控（CASTBURN_INDEV 无盘也可用）；弹出只按盘在位 + bsd 可用。
+            HStack {
+                Spacer()
+                if canBrowse {
+                    Button("浏览光盘内容…") { model.showBrowser = true }
+                        .disabled(model.canBurn)
+                }
+                if hasEjectableDisc {
                     Button("弹出光盘") { model.ejectDisc() }
                         .disabled(model.canBurn || model.ejecting)
                 }

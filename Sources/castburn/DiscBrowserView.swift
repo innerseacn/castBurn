@@ -442,7 +442,10 @@ struct DiscBrowserView: View {
                         if ok { onClose() }
                     }
                 }
-                .disabled(model.busy)
+                .disabled(model.busy || model.bsdName == nil)
+                .help(model.bsdName == nil
+                      ? "当前为镜像/开发钩子模式，没有真实光驱可弹出"
+                      : "弹出光盘（挂载时自动先解挂）")
             }
 
             if !model.xorrisoAvailable {
