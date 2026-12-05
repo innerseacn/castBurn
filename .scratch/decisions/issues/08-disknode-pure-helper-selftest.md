@@ -1,7 +1,7 @@
 # 抽出 diskNode 纯函数并为新引擎 API 补 selftest 断言
 
 Type: task
-Status: open
+Status: resolved
 
 ## 问题
 
@@ -25,3 +25,10 @@ Status: open
    - 空串 / 异常输入的既定行为
 3. 同步更新 AGENTS.md 里的 selftest 项数（90 → 新值），并更新「已完成」相关描述。
 4. 验收：`swift build && swift run selftest` 退出码 0，项数增加；三处旧写法全部消失（`grep -n 'hasPrefix("/dev/")'` 只剩 helper 内部）。
+
+## Answer（2026-12-05）
+
+- 新增纯函数 `DiscReader.diskNode(bsdName:)`：`disk4` → `/dev/disk4`、已有 `/dev/` 前缀幂等、`rdisk` 原始设备保持原样；`mountPoint` / `unmountDisk` / `eject` 三处统一调用。
+- selftest 加 4 项断言（含空串既定行为 `"/dev/"`），项数 90 → 94；AGENTS.md 当前项数同步。
+- `deviceShortName` 里的 `hasPrefix("/dev/")` 是提取短名（`rdisk`→`disk`）的另一语义，保留，不属于三处重复。
+- 验收：`swift build && swift run selftest` 全绿；`grep 'hasPrefix("/dev/")'` 只剩 helper 与 deviceShortName 两处。

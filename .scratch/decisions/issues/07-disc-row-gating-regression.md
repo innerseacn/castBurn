@@ -1,7 +1,7 @@
 # 操作行门控回归：浏览按钮被盘在位判断吞掉，开发钩子失效
 
 Type: task
-Status: open
+Status: resolved
 
 ## 问题
 
@@ -24,3 +24,10 @@ Status: open
 ## 已知残余风险（本票不强制）
 
 - `DiscReader.eject` 先查 `mountedVolumes` 再 eject，两步之间若发生自动重挂（坑 15/32）未处理；eject 通常仍成功。若要处理，失败时重试一次即可。
+
+## Answer（2026-12-05）
+
+- 浏览按钮恢复按 `canBrowse` 独立门控，去掉「盘在位」外层 `if`；`CASTBURN_INDEV` 无盘时仍可见。
+- 弹出按钮只在盘在位且 `selectedBsd != nil` 时显示（`ContentView.hasEjectableDisc`），与 `AppModel.ejectDisc` 的 guard 同源。
+- 浏览器内无 `bsdName`（fixture / 开发钩子）时弹出按钮禁用并带 help，不再点了静默返回。
+- 验收：INDEV 主界面截图 `experiments/work/ticket07-main.png`（浏览按钮可见、弹出隐藏）、浏览器截图 `ticket07-browser2.png`（弹出禁用）；`swift build` + `swift run selftest` 全绿。

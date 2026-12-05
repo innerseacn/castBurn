@@ -1,7 +1,7 @@
 # 合并 eject 编排重复：单一路径、单一命名、UI 文案回 GUI
 
 Type: task
-Status: open
+Status: resolved
 
 ## 问题
 
@@ -25,3 +25,10 @@ Status: open
 3. 命名统一：`ejecting` 与 `busy` 取同一语义名（按各自模型语境择一），`what` 换成表意名字。
 4. 把 `ejecting` 挪到其他 `@Published` 声明区。
 5. 验收：`swift build && swift run selftest` 全绿；GUI 两个入口的弹出成功/失败文案与票 #02 一致（`光盘已弹出` / `光盘已解挂并弹出` / `弹出失败: ...`）。
+
+## Answer（2026-12-05）
+
+- 引擎 `DiscReader.eject` 改返回 `EjectOutcome`（`ejected` / `unmountedAndEjected`），不再返回中文文案；GUI 由 `outcome` 拼 `光盘已弹出` / `光盘已解挂并弹出`，失败仍走 `lastError`。
+- `DiscBrowserModel` 新增 `runBackground<Result>`，load / unmount / exportMerged / exportSelected / eject 全部走它；该文件 `DispatchQueue.global` 只剩 1 处。
+- 错误文案格式化收敛到 GUI 级 `guiErrorText`（`LocalizedError` 引用只剩 1 处）；`what` → `outcome`；`ejecting` 归入 `@Published` 声明区。
+- 验收：`swift build && swift run selftest`（94 项）全绿；GUI 浏览器重构后加载正常（截图 `experiments/work/ticket09-browser.png`）。真机弹出文案需盘在位，静态核对与票 #02 一致。
