@@ -552,7 +552,7 @@ struct DropZone: View {
                     .font(.caption)
                     .disabled(isDisabled)
                 }
-                .frame(width: 230)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 // 右：选中项内容面板（票 #12 变体 C）
                 Group {
