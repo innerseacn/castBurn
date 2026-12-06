@@ -47,3 +47,33 @@ HOOK
 
 chmod +x "$hook"
 echo "已安装 $hook"
+
+# commit-msg：只警告不阻断（标题不符合 conventional commits 时，release.sh 可能算不出版本号）。
+msg_hook="$repo_root/.git/hooks/commit-msg"
+if [ -e "$msg_hook" ] && ! grep -q "castBurn commit-msg advisory" "$msg_hook"; then
+    backup="$msg_hook.bak-$(date +%Y%m%d%H%M%S)"
+    mv "$msg_hook" "$backup"
+    echo "已有的 commit-msg 已备份到 $backup"
+fi
+
+cat > "$msg_hook" <<'HOOK'
+#!/bin/bash
+# castBurn commit-msg advisory —— 由 ./scripts/install-hooks.sh 安装。
+# release.sh 靠 conventional commits 自动升位；不合规范只提示，不阻断提交。
+set -u
+subject="$(head -n1 "$1")"
+
+# 合并/回滚提交由 git 生成，格式不在规范内。
+if printf '%s' "$subject" | grep -qE '^(Merge |Revert )'; then
+    exit 0
+fi
+
+if ! printf '%s' "$subject" | grep -qE '^[a-zA-Z]+(\([^)]*\))?!?: '; then
+    echo "提示: 标题不符合 Conventional Commits（如 feat: ... / fix: ... / refactor!: ...）。" >&2
+    echo "      本次仍允许提交；但 release.sh 自动升位只认 feat/fix/! 与 BREAKING CHANGE:。" >&2
+fi
+exit 0
+HOOK
+
+chmod +x "$msg_hook"
+echo "已安装 $msg_hook"

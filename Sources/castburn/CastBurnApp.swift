@@ -629,5 +629,18 @@ struct CastBurnApp: App {
         WindowGroup("castBurn") {
             ContentView()
         }
+        .commands {
+            CommandMenu("帮助") {
+                Button("关于 castBurn") {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知版本"
+                    let alert = NSAlert()
+                    alert.messageText = "castBurn \(version)"
+                    alert.informativeText = "版本 \(version)"
+                    alert.alertStyle = .informational
+                    alert.addButton(withTitle: "好")
+                    alert.runModal()
+                }
+            }
+        }
     }
 }
