@@ -18,7 +18,7 @@ func usage() {
       disc-tree [--indev <路径|diskN>] [--session N] [--extract <盘内路径> <本地目录>]...
                               读盘：列 session、列任意 session 的目录树（xorriso），可导出选中项
                               缺省 --indev = 第一个光驱；缺省 session = 最新
-                              设备目标先经 readcd dump 成临时镜像（brew xorriso 不认驱动器）
+                              设备目标先分段直读拼成缓存镜像（brew xorriso 不认驱动器）
       devaddr                诊断：列出设备 → 派生的 cdrecord/readcd 的 dev= 地址 + INQUIRY
       tray <close|eject> [bsd] 软件开关托盘（等价重新插盘，让光驱刷新盘结构缓存）
       burn <路径>...           写入 UDF session（实验②空白盘首写 / 实验③追刻）
@@ -246,7 +246,7 @@ case "disc-tree":
             print("  ✅ 完成")
         }
     } catch {
-        print("错误：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+        print("错误：\(UserText.text(for: error))")
         exit(1)
     }
 
@@ -272,7 +272,7 @@ case "devaddr":
                 print("  （未找到 cdrecord，跳过 INQUIRY）")
             }
         } catch {
-            print("  派生失败：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            print("  派生失败：\(UserText.text(for: error))")
         }
     }
 
@@ -360,7 +360,7 @@ case "burn":
         print("  1. Mac 上挂载并浏览卷内容")
         print("  2. 若为追刻：把盘插到 Windows 验证可读（v1 验收项）")
     } catch {
-        print("错误：\(error.localizedDescription)")
+        print("错误：\(UserText.text(for: error))")
         exit(1)
     }
 

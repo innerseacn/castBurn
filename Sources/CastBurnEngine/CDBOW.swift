@@ -82,6 +82,14 @@ public struct DeviceInfo: Equatable, Sendable, CustomStringConvertible {
     public let writesDVD: Bool
     public let status: DiscStatus
 
+    public init(bsdName: String?, displayName: String, writesCD: Bool, writesDVD: Bool, status: DiscStatus) {
+        self.bsdName = bsdName
+        self.displayName = displayName
+        self.writesCD = writesCD
+        self.writesDVD = writesDVD
+        self.status = status
+    }
+
     public var description: String {
         "\(displayName) [CD:\(writesCD ? "✓" : "—") DVD:\(writesDVD ? "✓" : "—")] \(status)"
     }

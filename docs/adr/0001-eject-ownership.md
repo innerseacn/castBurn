@@ -6,7 +6,7 @@ Status: Accepted (2026-12-05)
 
 `DiscReader` 原本负责读盘（列 session、目录树、导出）。票 #02 把 `eject` 作为公共 API 加进来后，评审指出这是 Divergent Change：盘操作与读盘枚举混在一个模块。把盘操作搬走要么新建 `DiscUtility` 并让两边都依赖它，要么保留在 `DiscReader`。
 
-`eject` 的实现依赖 `mountedVolumes` / `unmountDisk`（挂载检测与解挂），而这两个函数同时服务于读盘前的解挂流程（AGENTS.md 坑 32）。三者共用设备节点归一化（`diskNode` 纯函数，票 #08）。
+`eject` 的实现依赖 `mountedVolumes` / `unmountDisk`（挂载检测与解挂），而这两个函数同时服务于读盘前的解挂流程（AGENTS.md 坑 32）。三者共用设备节点归一化（票 #08 的 `diskNode` 纯函数，2026-12-06 票 #14 起是 `DiscSource.swift` 的 `DiscNode` 值 + `DiscReader.driveNode`）。
 
 ## Decision
 

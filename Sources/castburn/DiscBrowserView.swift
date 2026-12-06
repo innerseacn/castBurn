@@ -18,23 +18,6 @@ enum DiscBrowserMode: Int {
     case session = 1
 }
 
-struct MergedDiscVersion: Identifiable {
-    let session: Int
-    let entry: DiscEntry
-    var id: Int { session }
-}
-
-struct MergedDiscChild: Identifiable {
-    let path: String
-    let name: String
-    let latest: DiscEntry
-    let latestSession: Int
-    let versions: [MergedDiscVersion]
-
-    var id: String { path }
-    var isDirectory: Bool { latest.isDirectory }
-    var olderVersions: [MergedDiscVersion] { versions.filter { $0.session != latestSession } }
-}
 
 final class DiscBrowserModel: ObservableObject {
     @Published var sessions: [DiscSession] = []
@@ -55,15 +38,14 @@ final class DiscBrowserModel: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var statusLine: String?
-    /// 设备模式：readcd 转临时镜像的进度（0…1）；nil = 非 dump 阶段（镜像目标直读）。
+    /// 设备模式：生成读盘镜像的进度（0…1）；nil = 非取字节阶段（镜像目标直读）。
     @Published var readPercent: Double?
     /// 逐 session 读取时的进度文案。
     @Published var loadDetail: String?
     @Published private(set) var failedSessions: [Int] = []
 
-    private var versionIndex: [String: [MergedDiscVersion]] = [:]
-    private var childPaths: [String: [String]] = [:]
-    private var sessionLba: [Int: Int] = [:]
+    /// 合并视图（引擎模块，票 #04 变体 B）：load 读完后一次构建，导航与导出都只查它。
+    private var view = MergedDiscView()
 
     let bsdName: String?
     private var target: DiscReader.ReadTarget?
@@ -86,23 +68,13 @@ final class DiscBrowserModel: ObservableObject {
     var visibleEntries: [DiscEntry] {
         entries
             .filter { $0.parent == currentPath }
-            .sorted(by: Self.entryOrder)
+            .sorted(by: MergedDiscView.entryOrder)
     }
 
     /// 合并视图当前路径下的子项：路径取所有 session 的并集，每行只显示最新版本。
+    /// 合并视图当前路径下的子项：路径取所有 session 的并集，每行只显示最新版本。
     var mergedVisible: [MergedDiscChild] {
-        (childPaths[currentPath] ?? []).compactMap { path in
-            guard let versions = versionIndex[path], let latest = versions.last else { return nil }
-            return MergedDiscChild(path: path,
-                                   name: latest.entry.name,
-                                   latest: latest.entry,
-                                   latestSession: latest.session,
-                                   versions: versions)
-        }
-        .sorted { a, b in
-            if a.isDirectory != b.isDirectory { return a.isDirectory }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        view.children(of: currentPath)
     }
 
     var currentItemCount: Int {
@@ -121,10 +93,6 @@ final class DiscBrowserModel: ObservableObject {
         return result
     }
 
-    static func entryOrder(_ a: DiscEntry, _ b: DiscEntry) -> Bool {
-        if a.isDirectory != b.isDirectory { return a.isDirectory }
-        return a.name.localizedStandardCompare(b.name) == .orderedAscending
-    }
 
     // MARK: - 加载
 
@@ -133,10 +101,8 @@ final class DiscBrowserModel: ObservableObject {
         mountedAt = DiscReader.mountedVolumes(bsdName: bsd)
     }
 
-    /// 后台执行 + 主线程回写：本模型所有异步操作共用这一份样板（票 #09）。
-    /// work 在后台（中途刷 UI 自行 dispatch），回写闭包在主线程且 busy 已复位。
+    /// 后台执行 + 主线程回写的样板在 `runOffMain`（RunOffMain.swift，票 #17）；这里只接本模型的状态字段。
     /// 整条链强持有 self：状态要写回、导出/弹出要跑完，不能中途因 self 释放丢回调。
-    /// 调用方闭包同样强捕获 self，捕获语义必须一致（原先外层 `[weak self]` 是假象）。
     private func runBackground<Result>(
         clearStatus: Bool = true,
         cleanup: @escaping () -> Void = {},
@@ -144,26 +110,16 @@ final class DiscBrowserModel: ObservableObject {
         onSuccess: @escaping (Result) -> Void,
         onFailure: (() -> Void)? = nil
     ) {
-        busy = true
-        error = nil
         if clearStatus { statusLine = nil }
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let result = try work()
-                DispatchQueue.main.async {
-                    self.busy = false
-                    cleanup()
-                    onSuccess(result)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.busy = false
-                    cleanup()
-                    self.error = guiErrorText(error)
-                    onFailure?()
-                }
-            }
-        }
+        runOffMain(
+            onBusy: { self.busy = $0 },
+            onError: { msg in
+                self.error = msg
+                if msg != nil { onFailure?() }
+            },
+            onFinish: cleanup,
+            work: work,
+            onSuccess: onSuccess)
     }
 
     /// 首次进入 / 手动刷新：列 session 并读入全部 session 的目录树，建立合并索引。
@@ -177,7 +133,7 @@ final class DiscBrowserModel: ObservableObject {
             self.readPercent = nil
             self.loadDetail = nil
         }, work: {
-            // 设备盘先经 readcd 转临时镜像（brew xorriso 无 MMC 后端，见 DiscImage.swift）
+            // 设备盘先分段直读拼成读盘镜像（brew xorriso 无 MMC 后端，见 DiscMirror.swift）
             let target = try DiscReader.prepareReadTarget(bsd) { p in
                 DispatchQueue.main.async { self.readPercent = p }
             }
@@ -200,8 +156,7 @@ final class DiscBrowserModel: ObservableObject {
             self.sessions = target.sessions
             self.sessionEntries = allEntries
             self.failedSessions = failed
-            self.sessionLba = Dictionary(uniqueKeysWithValues: target.sessions.map { ($0.index, $0.startSector) })
-            self.rebuildMergedIndex()
+            self.view = MergedDiscView(sessions: target.sessions, entriesBySession: allEntries)
             // 缺省最新；最新 session 读取失败时退到次新的可用 session。
             self.selectedSession = target.sessions
                 .filter { allEntries[$0.index] != nil }
@@ -220,22 +175,6 @@ final class DiscBrowserModel: ObservableObject {
         })
     }
 
-    /// 路径 → 各 session 的版本；父路径 → 所有子路径的并集。
-    private func rebuildMergedIndex() {
-        var versionsByPath: [String: [MergedDiscVersion]] = [:]
-        var childrenByParent: [String: Set<String>] = [:]
-        for (session, entries) in sessionEntries {
-            for entry in entries {
-                versionsByPath[entry.path, default: []].append(MergedDiscVersion(session: session, entry: entry))
-                if let parent = entry.parent {
-                    childrenByParent[parent, default: []].insert(entry.path)
-                }
-            }
-        }
-        for key in versionsByPath.keys { versionsByPath[key]?.sort { $0.session < $1.session } }
-        versionIndex = versionsByPath
-        childPaths = childrenByParent.mapValues { $0.sorted() }
-    }
 
     /// 按 session 查看时切换：只用已缓存的树，不再重读（load 时已读全）。
     func select(session: Int) {
@@ -291,68 +230,51 @@ final class DiscBrowserModel: ObservableObject {
 
     // MARK: - 导出
 
-    /// 合并视图导出：最新版本按原路径导出；被覆盖版本（可选）进 旧版本/session-N/，不冲突覆盖。
-    func exportMerged() {
-        guard !selection.isEmpty, let target, !busy else { return }
-        var latestBySession: [Int: [String]] = [:]
-        var oldBySession: [Int: [String]] = [:]
-        for path in selection.sorted() {
-            guard let versions = versionIndex[path], let latest = versions.last else { continue }
-            latestBySession[latest.session, default: []].append(path)
-            if includeOldInExport {
-                for old in versions.dropLast() {
-                    oldBySession[old.session, default: []].append(path)
-                }
-            }
-        }
-        var jobs: [(session: Int, subdir: String, paths: [String])] = []
-        for (session, paths) in latestBySession.sorted(by: { $0.key < $1.key }) {
-            jobs.append((session, "", paths))
-        }
-        for (session, paths) in oldBySession.sorted(by: { $0.key < $1.key }) {
-            jobs.append((session, "旧版本/session-\(session)", paths))
-        }
-        guard !jobs.isEmpty else { return }
+    /// 选导出目标文件夹；用户取消 → nil。
+    private func chooseExportDestination(message: String) -> String? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "导出到这里"
-        panel.message = "选择导出目标文件夹（最新版本按原路径；旧版本按 session 分目录）"
-        guard panel.runModal() == .OK, let dest = panel.urls.first else { return }
+        panel.message = message
+        guard panel.runModal() == .OK, let dest = panel.urls.first else { return nil }
+        return dest.path
+    }
+
+    /// 执行导出计划：合并视图与「按 session 查看」共用这一条路径（计划由引擎给，含 session 起点扇区）。
+    private func runExport(_ jobs: [DiscExportJob], target: DiscReader.ReadTarget, to dest: String) {
         let total = jobs.reduce(0) { $0 + $1.paths.count }
         runBackground(work: {
             for job in jobs {
-                guard let lba = self.sessionLba[job.session] else {
-                    throw EngineError.discReadFailed("session \(job.session) 的起始扇区未知，无法导出")
-                }
                 let dir = job.subdir.isEmpty
-                    ? dest.path
-                    : (dest.path as NSString).appendingPathComponent(job.subdir)
-                try DiscReader.extract(target: target.path, startLba: lba, items: job.paths, to: dir)
+                    ? dest
+                    : (dest as NSString).appendingPathComponent(job.subdir)
+                try DiscReader.extract(target: target.path, startLba: job.startLba, items: job.paths, to: dir)
             }
         }, onSuccess: { _ in
-            self.statusLine = "已导出 \(total) 项 → \(dest.path)"
+            self.statusLine = "已导出 \(total) 项 → \(dest)"
         })
+    }
+
+    /// 合并视图导出：最新版本按原路径导出；被覆盖版本（可选）进 旧版本/session-N/，不冲突覆盖。
+    func exportMerged() {
+        guard !selection.isEmpty, let target, !busy else { return }
+        let jobs = view.exportPlan(selecting: selection, includeOldVersions: includeOldInExport)
+        guard !jobs.isEmpty else { return }
+        guard let dest = chooseExportDestination(
+            message: "选择导出目标文件夹（最新版本按原路径；旧版本按 session 分目录）") else { return }
+        runExport(jobs, target: target, to: dest)
     }
 
     /// 按 session 查看的导出：当前 session、选中项同构拷出。
     func exportSelected() {
-        guard !selection.isEmpty, let target, let session = selectedSession,
-              let lba = sessionLba[session], !busy else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "导出到这里"
-        panel.message = "选择导出目标文件夹"
-        guard panel.runModal() == .OK, let dest = panel.urls.first else { return }
-        let items = selection.sorted()
-        runBackground(work: {
-            try DiscReader.extract(target: target.path, startLba: lba, items: items, to: dest.path)
-        }, onSuccess: { _ in
-            self.statusLine = "已导出 \(items.count) 项 → \(dest.path)"
-        })
+        guard !selection.isEmpty, let target, let session = selectedSession, !busy else { return }
+        guard let lba = view.startLba(for: session) else { return }
+        let jobs = DiscExportPlan.session(session: session, startLba: lba, selection: selection)
+        guard !jobs.isEmpty else { return }
+        guard let dest = chooseExportDestination(message: "选择导出目标文件夹") else { return }
+        runExport(jobs, target: target, to: dest)
     }
 
     /// "2026.10.16.104241" → "2026-10-16 10:42"

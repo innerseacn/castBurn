@@ -252,96 +252,30 @@ public enum DiscReader {
     // MARK: - 执行
 
     /// 设备名 → 短名（`disk4`）：接受 `disk4` / `/dev/disk4` / `/dev/rdisk4` / `rdisk4`；
-    /// 其他（fixture 镜像路径、`stdio:`）返回 nil。
-    /// **必须比「路径存在」先判**：挂着的盘 `/dev/rdisk4` 是真实存在的节点，
-    /// 一旦按文件放行就会把设备直接送给 xorriso（本机 xorriso 是 sg-dummy 编译，必报
-    /// `not MMC and -drive_class 'caution' '/dev'`，见 DiscImage.swift 顶部）。
+    /// 其他（fixture 镜像路径、`stdio:`、分片 `disk4s0`）返回 nil。
+    /// **判定顺序（设备名必须先于「路径存在」）见 `DiscSource.classify`**：挂着的盘 `/dev/rdisk4`
+    /// 是真实存在的节点，按文件放行就会把设备直接送给 xorriso（brew xorriso 是 sg-dummy 编译，
+    /// 必报 `not MMC and -drive_class 'caution' '/dev'`，见 DiscImage.swift 顶部，坑 30）。
     public static func deviceShortName(_ raw: String) -> String? {
-        var s = raw
-        if s.hasPrefix("/dev/") { s = String(s.dropFirst("/dev/".count)) }
-        guard s.range(of: "^r?disk[0-9]+$", options: .regularExpression) != nil else { return nil }
-        return s.hasPrefix("r") ? String(s.dropFirst()) : s
+        DiscNode(rawName: raw)?.shortName
     }
 
-    /// 解析目标：nil → 引擎发现的第一个光驱；已存在的路径（fixture 镜像）原样使用；
-    /// "disk4" → /dev/disk4（退回 /dev/rdisk4）。
-    /// 开发钩子：环境变量 CASTBURN_INDEV 可把 nil 目标指向 fixture 镜像（GUI 无光驱调试用）。
-    public static func resolveTarget(bsdName: String?) throws -> String {
-        if let raw = bsdName {
-            if let short = deviceShortName(raw) {
-                let candidates = ["/dev/\(short)", "/dev/r\(short)"]
-                return candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) ?? "/dev/\(short)"
-            }
-            if FileManager.default.fileExists(atPath: raw) { return raw }
-            if raw.hasPrefix("/") { return raw }
-            let fm = FileManager.default
-            let candidates = ["/dev/\(raw)", "/dev/r\(raw)"]
-            if let hit = candidates.first(where: { fm.fileExists(atPath: $0) }) { return hit }
-            return "/dev/\(raw)"
-        }
-        if let env = ProcessInfo.processInfo.environment["CASTBURN_INDEV"], !env.isEmpty {
-            return env
-        }
-        guard let device = DiscProbe.device(bsdName: nil), let bsd = device.bsdName() else {
-            throw EngineError.noWritableDevice
-        }
-        return try resolveTarget(bsdName: bsd)
-    }
-    /// 读盘目标统一入口：镜像文件 / `stdio:` 前缀原样返回；
-    /// 设备（`disk4` / `/dev/disk4`）先经 readcd 转成临时镜像再交给 xorriso
+    /// 读盘目标统一入口：先 `DiscSource.classify` 判「镜像还是盘」——
+    /// 镜像（含 `stdio:` 前缀）原样交给 xorriso；盘（`disk4` / `/dev/disk4` / `/dev/rdisk4`）
+    /// 先转成临时镜像再走同一条 xorriso 管线
     /// （原因见 DiscImage.swift 顶部：brew xorriso 无 MMC 后端、/dev 节点普通用户不可读）。
     /// - Parameter progress: 设备模式下的 dump 进度 0…1（镜像模式不触发）。
     public static func prepareReadTarget(_ raw: String?, progress: ((Double) -> Void)? = nil) throws -> ReadTarget {
         if let raw, !raw.isEmpty {
-            if raw.hasPrefix("stdio:") {
-                return ReadTarget(path: raw, sessions: try sessions(target: raw))
+            guard let source = DiscSource.classify(raw) else {
+                throw EngineError.discReadFailed("找不到光驱或镜像 \(raw)（可能已拔出，试试刷新）")
             }
-            // 设备名优先于「路径存在」：/dev/rdisk4 是真实存在的节点，
-            // 按文件放行就会把设备直接送给 xorriso（sg-dummy 编译必失败）。
-            let short = deviceShortName(raw)
-            if short == nil, FileManager.default.fileExists(atPath: raw) {
-                return ReadTarget(path: raw, sessions: try sessions(target: raw))
+            switch source {
+            case .image(let path):
+                return ReadTarget(path: path, sessions: try sessions(target: path))
+            case .drive(let node):
+                return try prepareDriveTarget(node: node, raw: raw, progress: progress)
             }
-            let name = short ?? raw.replacingOccurrences(of: "/dev/", with: "")
-            let devices = DiscProbe.devices()
-            guard devices.contains(where: { $0.bsdName == name }) else {
-                throw EngineError.discReadFailed("找不到光驱 \(raw)（可能已拔出，试试刷新）")
-            }
-            guard let device = DiscProbe.device(bsdName: name) else {
-                throw EngineError.discReadFailed("找不到光驱 \(name)")
-            }
-            guard device.mediaIsPresent() else {
-                throw EngineError.discReadFailed("光驱 \(name) 里没有盘")
-            }
-            let info = DiscProbe.deviceInfo(device)
-            guard info.status.kind != .blank else {
-                throw EngineError.discReadFailed("\(name) 里是一张空白\(info.status.mediaType ?? "光盘")，没有可读内容——先刻录或换一张已刻的盘")
-            }
-            let tracks = DiscProbe.trackInfos(of: device)
-            guard !DiscImage.blockRanges(tracks: tracks, capacityEnd: nil).isEmpty else {
-                throw EngineError.discReadFailed("读不出盘上已写长度（\(name) 的报告里没有有效 track）")
-            }
-            // 盘挂着时 cdrecord -inq 拿不到 exclusive（diskarbitrationd 占着驱动器，坑 15 同源），
-            // 地址探测会整个失败 → 先解挂一次再试；仍失败才抛原始错误。
-            let address: String
-            do {
-                address = try DiscImage.address(forDisplayName: info.displayName, bsdName: name)
-            } catch {
-                guard !DiscReader.mountedVolumes(bsdName: name).isEmpty else { throw error }
-                try DiscReader.unmountDisk(bsdName: name)
-                address = try DiscImage.address(forDisplayName: info.displayName, bsdName: name)
-            }
-            // 驱动器自报末端（readcd 1 扇区探测，需 exclusive——地址探测失败时上面已解挂）
-            // 用于钳制第一个 track 的长度（CDBOW incomplete track 长度可能是假值，2026-12-04 实测）。
-            let capacityEnd = DiscImage.driveCapacityEnd(devAddress: address, bsdName: name)
-            let result = try DiscImage.dump(bsdName: name,
-                                            tracks: tracks,
-                                            capacityEnd: capacityEnd,
-                                            progress: progress)
-            // -toc 只认 PVD 链，cdrecord 追刻盘的 rzone 大间隙会断链（-toc 漏掉后续 session）
-            // → 用 CDBOW track 起点补漏（2026-12-04 实测 full.raw -toc 只检出 S1）。
-            let toc = (try? sessions(target: result.imagePath)) ?? []
-            return ReadTarget(path: result.imagePath, sessions: mergeSessions(tocSessions: toc, tracks: tracks))
         }
         // nil：开发钩子（fixture 镜像）优先，随后是第一个光驱。
         if let env = ProcessInfo.processInfo.environment["CASTBURN_INDEV"], !env.isEmpty {
@@ -351,6 +285,52 @@ public enum DiscReader {
             throw EngineError.noWritableDevice
         }
         return try prepareReadTarget(bsd, progress: progress)
+    }
+
+    /// 设备分支：CDBOW 查盘（在位/空白盘判定 + track 清单）→ `DiscMirror.make` 弄出缓存镜像 →
+    /// 复用 xorriso 镜像管线。「哪些区间值得读、缓存怎么算命中、读不满怎么办」都在 DiscMirror 里。
+    private static func prepareDriveTarget(node: DiscNode, raw: String,
+                                           progress: ((Double) -> Void)?) throws -> ReadTarget {
+        let name = node.shortName
+        let devices = DiscProbe.devices()
+        guard devices.contains(where: { $0.bsdName == name }) else {
+            throw EngineError.discReadFailed("找不到光驱 \(raw)（可能已拔出，试试刷新）")
+        }
+        guard let device = DiscProbe.device(bsdName: name) else {
+            throw EngineError.discReadFailed("找不到光驱 \(name)")
+        }
+        guard device.mediaIsPresent() else {
+            throw EngineError.discReadFailed("光驱 \(name) 里没有盘")
+        }
+        let info = DiscProbe.deviceInfo(device)
+        guard info.status.kind != .blank else {
+            throw EngineError.discReadFailed("\(name) 里是一张空白\(info.status.mediaType ?? "光盘")，没有可读内容——先刻录或换一张已刻的盘")
+        }
+        let tracks = DiscProbe.trackInfos(of: device)
+        guard !DiscMirror.blockRanges(tracks: tracks, capacityEnd: nil).isEmpty else {
+            throw EngineError.discReadFailed("读不出盘上已写长度（\(name) 的报告里没有有效 track）")
+        }
+        // 盘挂着时 cdrecord -inq 拿不到 exclusive（diskarbitrationd 占着驱动器，坑 15 同源），
+        // 地址探测会整个失败 → 先解挂一次再试；仍失败才抛原始错误。
+        let address: String
+        do {
+            address = try DiscImage.address(forDisplayName: info.displayName, bsdName: name)
+        } catch {
+            guard !mountedVolumes(bsdName: name).isEmpty else { throw error }
+            try unmountDisk(bsdName: name)
+            address = try DiscImage.address(forDisplayName: info.displayName, bsdName: name)
+        }
+        // 驱动器自报末端（readcd 1 扇区探测，需 exclusive——地址探测失败时上面已解挂）
+        // 用于钳制第一个 track 的长度（CDBOW incomplete track 长度可能是假值，2026-12-04 实测）。
+        let capacityEnd = DiscImage.driveCapacityEnd(devAddress: address, node: node)
+        let result = try DiscMirror.make(node: node,
+                                         tracks: tracks,
+                                         capacityEnd: capacityEnd,
+                                         progress: progress)
+        // -toc 只认 PVD 链，cdrecord 追刻盘的 rzone 大间隙会断链（-toc 漏掉后续 session）
+        // → 用 CDBOW track 起点补漏（2026-12-04 实测 full.raw -toc 只检出 S1）。
+        let toc = (try? sessions(target: result.imagePath)) ?? []
+        return ReadTarget(path: result.imagePath, sessions: mergeSessions(tocSessions: toc, tracks: tracks))
     }
 
     public static func sessions(target: String) throws -> [DiscSession] {
@@ -390,10 +370,14 @@ public enum DiscReader {
 
     // MARK: - 设备节点（纯函数）
 
-    /// BSD 设备名归一为 diskutil 节点：`disk4` → `/dev/disk4`；已有 `/dev/` 前缀幂等，
-    /// `rdisk` 原始设备保持原样（diskutil 也接受）。mountPoint / unmountDisk / eject 共用（票 #08）。
-    public static func diskNode(bsdName: String) -> String {
-        bsdName.hasPrefix("/dev/") ? bsdName : "/dev/\(bsdName)"
+    /// 外部给的 BSD 名 → diskutil 块节点（`disk4` / `/dev/disk4` / `/dev/rdisk4` 都认）。
+    /// 取代票 #08 的 `diskNode(bsdName:)`：节点写法由 `DiscNode` 一处决定；
+    /// 解析不出盘节点就响亮报错，不再拼出 `/dev/` 这种半截路径。
+    static func driveNode(_ bsdName: String) throws -> String {
+        guard let node = DiscNode(rawName: bsdName) else {
+            throw EngineError.discReadFailed("不是光盘设备节点：\(bsdName)")
+        }
+        return node.blockNode
     }
 
     // MARK: - 挂载状态（GUI 读盘前提示用）
@@ -402,11 +386,12 @@ public enum DiscReader {
     /// **两种形态都要认**：UDF/ISO 光盘 macOS 挂的是整盘节点 `/dev/disk4`（没有 `s0`），
     /// 只匹配 `/dev/diskN s*` 会把「挂着」误判成「没挂」→ 读盘前的解挂与地址探测重试全部失效。
     public static func mountPoint(inMountLine line: String, disk: String) -> String? {
-        guard let onRange = line.range(of: " on ") else { return nil }
-        let node = String(line[line.startIndex..<onRange.lowerBound])
-        let expected = diskNode(bsdName: disk)
-        let isSlice = node.range(of: "^\(expected)s[0-9]+$", options: .regularExpression) != nil
-        guard node == expected || isSlice else { return nil }
+        guard let node = DiscNode(rawName: disk),
+              let onRange = line.range(of: " on ") else { return nil }
+        let mounted = String(line[line.startIndex..<onRange.lowerBound])
+        let expected = node.blockNode
+        let isSlice = mounted.range(of: "^\(expected)s[0-9]+$", options: .regularExpression) != nil
+        guard mounted == expected || isSlice else { return nil }
         let rest = line[onRange.upperBound...]
         return rest.split(separator: " ").first.map(String.init)
     }
@@ -427,7 +412,7 @@ public enum DiscReader {
 
     /// 解挂整个设备（GUI 的「按钮直接解挂」，同 坑 15 的 waiti 前置操作）。
     public static func unmountDisk(bsdName: String) throws {
-        let node = diskNode(bsdName: bsdName)
+        let node = try driveNode(bsdName)
         let r = try run(exe: "/usr/sbin/diskutil", args: ["unmountDisk", node])
         guard r.status == 0 else {
             throw EngineError.discReadFailed(RouteB.tail(r.output))
@@ -442,7 +427,7 @@ public enum DiscReader {
             try unmountDisk(bsdName: bsdName)
             unmounted = true
         }
-        let node = diskNode(bsdName: bsdName)
+        let node = try driveNode(bsdName)
         let r = try run(exe: "/usr/sbin/diskutil", args: ["eject", node])
         guard r.status == 0 else {
             throw EngineError.ejectFailed(RouteB.tail(r.output))

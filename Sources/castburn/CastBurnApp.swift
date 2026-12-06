@@ -10,10 +10,7 @@ import SwiftUI
 import AppKit
 import CastBurnEngine
 
-/// GUI 错误文案的唯一收敛点（票 #09）：引擎抛错 → 展示文本。
-func guiErrorText(_ error: Error) -> String {
-    (error as? LocalizedError)?.errorDescription ?? "\(error)"
-}
+// 错误转文案不在这里：引擎的 `UserText.text(for:)` 是唯一收敛点（票 #17）。
 
 // MARK: - 应用状态
 
@@ -27,7 +24,7 @@ final class AppModel: ObservableObject {
     /// 左右分栏当前选中的顶层条目 path（票 #12）。
     @Published var selectedPending: String?
     @Published var burn: (any BurnRunning)?
-    @Published var burnProgress: BurnOperation.Progress?
+    @Published var burnProgress: BurnProgress?
     @Published var lastError: String?
     @Published var success: String?
     /// 本次实际使用的引擎（展示在底部），nil = 还没烧过
@@ -64,13 +61,16 @@ final class AppModel: ObservableObject {
             op.poll()
             burnProgress = op.progress
             if op.isFinished {
-                if case .failed(let err) = op.progress.state {
-                    let extra = op.statusSummary()
-                    lastError = "刻录失败：\(err)" + (extra.isEmpty ? "" : "\n── 原始状态 ──\n" + extra)
-                    success = nil
-                } else {
-                    lastError = nil
-                    success = "刻录完成"
+                // 「烧完给用户说什么」是纯规矩：DriveWatch.outcome（票 #18）
+                if let outcome = DriveWatch.outcome(op.progress, statusSummary: op.statusSummary()) {
+                    switch outcome {
+                    case .succeeded(let text):
+                        success = text
+                        lastError = nil
+                    case .failed(let text):
+                        lastError = text
+                        success = nil
+                    }
                 }
                 burn = nil
                 refreshDevices()
@@ -79,22 +79,29 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshDevices() {
+        let previous = selectedDevice   // 取快照**之前**选中的那台：重枚举后节点会变，只能拿旧值去对（坑 19）
         devices = DiscProbe.devices()
-        if let sel = selectedDevice {
-            selectedBsd = sel.bsdName
-            discStatus = sel.status
-        } else if let first = devices.first {
-            selectedBsd = first.bsdName
-            discStatus = first.status
-        } else {
-            discStatus = DiscStatus(kind: .noDrive)
-        }
+        // 「该跟哪台设备」是纯规矩：DriveWatch.reconcile（票 #18，坑 19 的重枚举要能被断言）
+        let picked = DriveWatch.reconcile(devices: devices, previous: selectedDevice)
+        selectedBsd = picked.device?.bsdName
+        discStatus = picked.status
     }
 
-    var canBurn: Bool {
+    /// 有刻录在飞（原名 `canBurn`，字面意思正好相反，票 #17 改名）。
+    var isBurning: Bool {
         guard let op = burn else { return false }
         return !op.isFinished
     }
+
+    /// 盘在位且设备地址可用 → 弹出按钮才该出现。
+    var hasEjectableDisc: Bool {
+        guard selectedBsd != nil else { return false }
+        return discStatus.kind != .noDrive && discStatus.kind != .noMedia
+    }
+
+    /// 现在真能弹：上面那条 + 没有在刻 + 不在弹出中。
+    /// 门控只写这一处（票 #07 就是门控漂移：模型 guard、视图显隐、按钮 .disabled 各写了一遍）。
+    var canEject: Bool { hasEjectableDisc && !isBurning && !ejecting }
 
     func addFiles(_ urls: [URL]) {
         for u in urls where !pendingFiles.contains(u) {
@@ -120,24 +127,15 @@ final class AppModel: ObservableObject {
 
     /// 弹出光盘（票 #02 变体 C）：有挂载自动先解挂，不二次确认。
     func ejectDisc() {
-        guard let bsd = selectedBsd, !canBurn, !ejecting,
-              discStatus.kind != .noDrive, discStatus.kind != .noMedia else { return }
-        ejecting = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let outcome = try DiscReader.eject(bsdName: bsd)
-                DispatchQueue.main.async {
-                    self.ejecting = false
-                    self.lastError = nil
-                    self.success = outcome == .unmountedAndEjected ? "光盘已解挂并弹出" : "光盘已弹出"
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.ejecting = false
-                    self.lastError = guiErrorText(error)
-                }
-            }
-        }
+        guard canEject, let bsd = selectedBsd else { return }
+        runOffMain(
+            onBusy: { self.ejecting = $0 },
+            onError: { self.lastError = $0 },
+            work: { try DiscReader.eject(bsdName: bsd) },
+            onSuccess: { outcome in
+                self.lastError = nil
+                self.success = outcome == .unmountedAndEjected ? "光盘已解挂并弹出" : "光盘已弹出"
+            })
     }
 
     func startBurn() {
@@ -182,7 +180,7 @@ final class AppModel: ObservableObject {
             lastError = nil
             success = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = UserText.text(for: error)
         }
     }
 }
@@ -201,18 +199,12 @@ struct ContentView: View {
     @StateObject private var model = AppModel()
 
     /// 有 session 的盘（可追刻 / 已关闭）才值得浏览。
-    /// 开发钩子：CASTBURN_INDEV（见 DiscReader.resolveTarget）设置时也放行，方便对着 fixture 调 UI。
+    /// 开发钩子：CASTBURN_INDEV（见 DiscReader.prepareReadTarget 的 DiscSource 判定）设置时也放行，方便对着 fixture 调 UI。
     private var canBrowse: Bool {
         model.discStatus.kind == .appendable || model.discStatus.kind == .sealed
             || ProcessInfo.processInfo.environment["CASTBURN_INDEV"] != nil
     }
 
-    /// 弹出按钮与 AppModel.ejectDisc 共用的门控：盘在位且设备地址可用。
-    private var hasEjectableDisc: Bool {
-        model.selectedBsd != nil
-            && model.discStatus.kind != .noDrive
-            && model.discStatus.kind != .noMedia
-    }
 
     var body: some View {
         if model.showBrowser {
@@ -247,16 +239,16 @@ struct ContentView: View {
 
             StatusCard(status: model.discStatus)
 
-            // 浏览按 canBrowse 独立门控（CASTBURN_INDEV 无盘也可用）；弹出只按盘在位 + bsd 可用。
+            // 浏览按 canBrowse 独立门控（CASTBURN_INDEV 无盘也可用）；弹出按 model.hasEjectableDisc 显隐、按 model.canEject 致灰。
             HStack {
                 Spacer()
                 if canBrowse {
                     Button("浏览光盘内容…") { model.showBrowser = true }
-                        .disabled(model.canBurn)
+                        .disabled(model.isBurning)
                 }
-                if hasEjectableDisc {
+                if model.hasEjectableDisc {
                     Button("弹出光盘") { model.ejectDisc() }
-                        .disabled(model.canBurn || model.ejecting)
+                        .disabled(!model.canEject)
                 }
             }
 
@@ -264,7 +256,7 @@ struct ContentView: View {
                 files: model.pendingFiles,
                 selected: $model.selectedPending,
                 expandedDirs: $model.expandedPendingDirs,
-                isDisabled: model.canBurn,
+                isDisabled: model.isBurning,
                 onDrop: { model.addFiles($0); return true },
                 onPick: { model.addFiles($0); return true },
                 onSelect: { model.selectPending($0) },
@@ -273,7 +265,7 @@ struct ContentView: View {
                 startAction: { model.startBurn() }
             )
 
-            if model.canBurn, let p = model.burnProgress {
+            if model.isBurning, let p = model.burnProgress {
                 ProgressView(value: min(max(p.percent, 0), 100) / 100) {
                     Text(progressText(p))
                 }
@@ -302,7 +294,7 @@ struct ContentView: View {
         .frame(minWidth: 460, minHeight: 360)
     }
 
-    private func progressText(_ p: BurnOperation.Progress) -> String {
+    private func progressText(_ p: BurnProgress) -> String {
         switch p.state {
         case .idle: return "等待中"
         case .preparing: return "准备中…"

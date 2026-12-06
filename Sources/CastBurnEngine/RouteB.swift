@@ -201,13 +201,13 @@ public enum RouteB {
 
 // MARK: - 路线 B 操作句柄
 
-/// 与 `BurnOperation` 同接口的 cdrecord 后端实现（GUI 只依赖 `BurnRunning`）。
+/// `BurnRunning` 的 cdrecord 适配器（与 CDBOW 适配器 `BurnOperation` 并列；GUI 只认接缝）。
 ///
 /// 进度：cdrecord 在管道输出下不吐百分比 → percent 固定 -1（GUI 按 0 显示，同 GT33N 行为）。
 public final class RouteBOperation: BurnRunning {
 
     private let lock = NSLock()
-    private var _progress = BurnOperation.Progress(state: .preparing, percent: -1)
+    private var _progress = BurnProgress(state: .preparing, percent: -1)
     private var _log = ""
 
     private let files: [URL]
@@ -218,20 +218,12 @@ public final class RouteBOperation: BurnRunning {
     private let mkisofs: String
     private let cdrecord: String
 
-    public var progress: BurnOperation.Progress {
+    public var progress: BurnProgress {
         lock.lock()
         defer { lock.unlock() }
         return _progress
     }
 
-    public var isFinished: Bool {
-        switch progress.state {
-        case .done, .failed:
-            return true
-        default:
-            return false
-        }
-    }
 
     init(files: [URL], bsdName: String?, deviceAddress: String, append: Bool, nextSessionStart: Int?,
          mkisofs: String, cdrecord: String) {
@@ -261,9 +253,9 @@ public final class RouteBOperation: BurnRunning {
 
     // MARK: - 后台执行
 
-    private func set(_ state: BurnOperation.Progress.State) {
+    private func set(_ state: BurnProgress.State) {
         lock.lock()
-        _progress = BurnOperation.Progress(state: state, percent: -1)
+        _progress = BurnProgress(state: state, percent: -1)
         lock.unlock()
     }
 
@@ -273,9 +265,9 @@ public final class RouteBOperation: BurnRunning {
         lock.unlock()
     }
 
-    private func finish(_ state: BurnOperation.Progress.State) {
+    private func finish(_ state: BurnProgress.State) {
         lock.lock()
-        _progress = BurnOperation.Progress(state: state,
+        _progress = BurnProgress(state: state,
                                            percent: state == .done ? 100 : -1)
         lock.unlock()
     }
@@ -285,7 +277,7 @@ public final class RouteBOperation: BurnRunning {
         let iso = fm.temporaryDirectory
             .appendingPathComponent("castburn-\(UUID().uuidString).iso")
         defer { try? fm.removeItem(at: iso) }
-        let node = bsdName.map { $0.hasPrefix("/") ? $0 : "/dev/\($0)" }
+        let node = bsdName.flatMap { DiscNode(rawName: $0) }?.blockNode
 
         do {
             set(.preparing)
@@ -319,7 +311,7 @@ public final class RouteBOperation: BurnRunning {
 
             finish(.done)
         } catch {
-            let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            let msg = UserText.text(for: error)
             log(msg + "\n")
             finish(.failed(msg))
         }

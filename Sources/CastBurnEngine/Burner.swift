@@ -30,48 +30,19 @@ public struct BurnOptions: Sendable {
     }
 }
 
-/// 刻录操作统一接口：CDBOW 后端（`BurnOperation`）与路线 B 后端（`RouteBOperation`）都实现它，
-/// GUI（Sources/castburn）只依赖本协议，因此加第三条烧录路线时 UI 层无需改动。
-public protocol BurnRunning: AnyObject {
-    var progress: BurnOperation.Progress { get }
-    var isFinished: Bool { get }
-    func poll()
-    func statusSummary() -> String
-    /// 中止。**刻录进行中必须拒绝中断**（半途杀进程会卡死光驱、可能报废盘，见 AGENTS 坑 24/26）。
-    func abort()
-}
+// 刻录接缝 `BurnRunning` 与进度值 `BurnProgress` 见 BurnRunning.swift（本文件只是 CDBOW 适配器）。
 
 /// 刻录操作句柄。调用方通过 poll() 轮询进度（v0 简化；后续可换通知驱动）。
 public final class BurnOperation: BurnRunning {
 
-    public struct Progress: Equatable, Sendable {
-        public enum State: Equatable, Sendable {
-            case idle
-            case preparing
-            case burning
-            case verifying
-            case done
-            case failed(String)
-        }
-        public var state: State
-        public var percent: Double
-    }
 
-    public private(set) var progress = Progress(state: .idle, percent: 0)
+    public private(set) var progress = BurnProgress(state: .idle, percent: 0)
     private let burn: DRBurn
 
     init(burn: DRBurn) {
         self.burn = burn
     }
 
-    public var isFinished: Bool {
-        switch progress.state {
-        case .done, .failed:
-            return true
-        default:
-            return false
-        }
-    }
 
     /// 轮询一次 burn 状态，刷新 progress。
     public func poll() {
@@ -79,7 +50,7 @@ public final class BurnOperation: BurnRunning {
         let state = (status[cdbowKey(kDRStatusStateKey)] as? String) ?? ""
         let pct = (status[cdbowKey(kDRStatusPercentCompleteKey)] as? NSNumber).map { Double($0.doubleValue) } ?? 0
 
-        let newState: Progress.State
+        let newState: BurnProgress.State
         switch state {
         case cdbowKey(kDRStatusStateNone):
             newState = .idle
@@ -104,7 +75,7 @@ public final class BurnOperation: BurnRunning {
             }
             newState = .failed(err ?? state)
         }
-        progress = Progress(state: newState, percent: pct)
+        progress = BurnProgress(state: newState, percent: pct)
     }
 
     /// 原始 burn 状态字典（调试用）。
