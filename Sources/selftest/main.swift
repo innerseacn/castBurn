@@ -4,9 +4,11 @@
 import CastBurnEngine
 import Foundation
 
+var checks = 0
 var failures = 0
 
 func check(_ name: String, _ cond: @autoclosure () -> Bool) {
+    checks += 1
     if cond() {
         print("✅ \(name)")
     } else {
@@ -14,6 +16,7 @@ func check(_ name: String, _ cond: @autoclosure () -> Bool) {
         print("❌ \(name)")
     }
 }
+
 
 // ── DiscStatus.classify ──────────────────────────────────────
 
@@ -607,5 +610,5 @@ check("导出计划：多层嵌套只留最上层",
       DiscExportPlan.session(session: 1, startLba: 0, selection: ["/a", "/a/b", "/a/b/c"])
       == [DiscExportJob(session: 1, startLba: 0, subdir: "", paths: ["/a"])])
 
-print(failures == 0 ? "\n全部通过" : "\n\(failures) 个失败")
+print(failures == 0 ? "\n全部通过 — checks: \(checks)" : "\n\(failures) 个失败 / checks: \(checks)")
 exit(failures == 0 ? 0 : 1)
