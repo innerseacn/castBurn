@@ -4,7 +4,6 @@
 //  - 默认「合并视图」：多个 session 按路径合并，一个路径只显示最新版本，旧版本可展开（票 #04 变体 B）
 //  - 「按 session 查看」保留原 session 切换器 + 单 session 完整快照（精确模式）
 //  - 选中文件/文件夹后导出到本地（保留原目录结构）；合并视图可选把旧版本放进 旧版本/session-N/
-//  - 盘已挂载时先提示解挂（macOS 挂载状态只映射被选中的 session）
 //  - xorriso 缺失时给出 brew 安装命令
 //
 // 解析与子进程全在引擎（CastBurnEngine.DiscReader）；本视图不 import DiscRecording。
@@ -27,9 +26,6 @@ final class DiscBrowserModel: ObservableObject {
     @Published private(set) var sessionEntries: [Int: [DiscEntry]] = [:]
     @Published var currentPath = "/"
     @Published var selection: Set<String> = []
-    @Published var mountedAt: [String] = []
-    /// 用户收起了「已挂载」提示（票 #03）；顶栏仍保留「解挂」入口。
-    @Published var mountedHintDismissed = false
     /// 合并视图：显示/隐藏被覆盖的旧版本（默认隐藏），逐行也可单独展开。
     @Published var showOldVersions = false
     @Published var expanded: Set<String> = []
@@ -96,10 +92,6 @@ final class DiscBrowserModel: ObservableObject {
 
     // MARK: - 加载
 
-    func refreshMounted() {
-        guard let bsd = bsdName else { mountedAt = []; return }
-        mountedAt = DiscReader.mountedVolumes(bsdName: bsd)
-    }
 
     /// 后台执行 + 主线程回写的样板在 `runOffMain`（RunOffMain.swift，票 #17）；这里只接本模型的状态字段。
     /// 整条链强持有 self：状态要写回、导出/弹出要跑完，不能中途因 self 释放丢回调。
@@ -127,7 +119,6 @@ final class DiscBrowserModel: ObservableObject {
         guard !busy else { return }
         readPercent = nil
         loadDetail = "正在准备光盘镜像…"
-        refreshMounted()
         let bsd = bsdName
         runBackground(cleanup: {
             self.readPercent = nil
@@ -217,16 +208,6 @@ final class DiscBrowserModel: ObservableObject {
         })
     }
 
-    /// 解挂按钮：解挂成功后就地重读（macOS 约 1s 内可能自动重挂，读失败会如实报错）。
-    func unmount() {
-        guard let bsd = bsdName, !busy else { return }
-        runBackground(work: {
-            try DiscReader.unmountDisk(bsdName: bsd)
-        }, onSuccess: { _ in
-            self.refreshMounted()
-            self.load()
-        })
-    }
 
     // MARK: - 导出
 
@@ -322,12 +303,6 @@ struct DiscBrowserView: View {
                 }
                 Button("刷新") { model.load() }
                     .disabled(model.busy && model.sessions.isEmpty)
-                // 挂载态的解挂入口：提示条收起后仍可用；盘挂着时读后续 session 需要先解挂（坑 32）。
-                if !model.mountedAt.isEmpty {
-                    Button("解挂") { model.unmount() }
-                        .disabled(model.busy)
-                        .help("解挂光盘并重读（macOS 只显示第一个 session）")
-                }
                 Button("弹出光盘") {
                     model.eject { ok in
                         if ok { onClose() }
@@ -402,28 +377,6 @@ struct DiscBrowserView: View {
                     .disabled(model.busy)
                 }
 
-                if !model.mountedAt.isEmpty && !model.mountedHintDismissed {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                        Text("光盘已挂载为 \(model.mountedAt.joined(separator: "、"))；macOS 只显示第一个 session，读后续 session 前需要先解挂。")
-                            .font(.callout)
-                        Spacer()
-                        Button("解挂并重读") { model.unmount() }
-                            .disabled(model.busy)
-                        Button {
-                            model.mountedHintDismissed = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("收起提示（顶栏「解挂」仍可用）")
-                        .accessibilityLabel("不再提示")
-                    }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
-                }
 
                 breadcrumb
 
