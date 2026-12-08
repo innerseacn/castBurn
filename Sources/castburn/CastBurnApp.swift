@@ -29,7 +29,6 @@ final class AppModel: ObservableObject {
     @Published var success: String?
     /// 本次实际使用的引擎（展示在底部），nil = 还没烧过
     @Published var activeEngine: String?
-    @Published var engineChoice: EngineChoice = .auto
     /// 是否显示读盘浏览器（本环境 CLT 缺 SwiftUIMacros 插件，@State 编译不过，状态统一放 ObservableObject）
     @Published var showBrowser = false
     /// 弹出中（防重复点击）
@@ -117,8 +116,14 @@ final class AppModel: ObservableObject {
         if selectedPending == url.path { selectedPending = nil }
     }
 
-    func selectPending(_ url: URL) {
-        selectedPending = url.path
+
+    /// 点已选中行取消选中（隐藏详情面板）
+    func togglePendingSelection(_ url: URL) {
+        if selectedPending == url.path {
+            selectedPending = nil
+        } else {
+            selectedPending = url.path
+        }
     }
 
     var selectedPendingItem: URL? {
@@ -146,17 +151,9 @@ final class AppModel: ObservableObject {
         }
         // 引擎选择：自动模式下，可追刻的盘 / 空白 DVD 走路线 B——
         // 框架（CDBOW）对 DVD 写完就封盘，一旦封了后面就再也追刻不了。
-        let useRouteB: Bool
-        switch engineChoice {
-        case .cdbow:
-            useRouteB = false
-        case .routeB:
-            useRouteB = true
-        case .auto:
-            useRouteB = RouteB.shouldAutoUse(kind: info.status.kind,
+        let useRouteB = RouteB.shouldAutoUse(kind: info.status.kind,
                                              mediaType: info.status.mediaType,
                                              toolsAvailable: RouteB.toolsAvailable)
-        }
         do {
             if useRouteB {
                 let op = try RouteB.start(files: pendingFiles,
@@ -185,13 +182,6 @@ final class AppModel: ObservableObject {
     }
 }
 
-/// 烧录引擎选项。
-enum EngineChoice: String, CaseIterable, Identifiable {
-    case auto = "自动"
-    case cdbow = "CDBOW（框架）"
-    case routeB = "cdrecord（路线 B）"
-    var id: String { rawValue }
-}
 
 // MARK: - 界面
 
@@ -231,11 +221,6 @@ struct ContentView: View {
                 .labelsHidden()
             }
 
-            Picker("引擎", selection: $model.engineChoice) {
-                ForEach(EngineChoice.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .disabled(model.burn != nil)
 
             StatusCard(status: model.discStatus)
 
@@ -259,7 +244,7 @@ struct ContentView: View {
                 isDisabled: model.isBurning,
                 onDrop: { model.addFiles($0); return true },
                 onPick: { model.addFiles($0); return true },
-                onSelect: { model.selectPending($0) },
+                onSelect: { model.togglePendingSelection($0) },
                 onRemove: { model.removeFile($0) },
                 onClear: { model.pendingFiles = []; model.selectedPending = nil; model.expandedPendingDirs = [] },
                 startAction: { model.startBurn() }
@@ -291,7 +276,6 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(20)
-        .frame(minWidth: 460, minHeight: 360)
     }
 
     private func progressText(_ p: BurnProgress) -> String {
@@ -483,6 +467,7 @@ struct PendingDetailPanel: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(height: min(CGFloat(PendingTreeRow.children(of: url).count) * 24 + 8, 240))
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("文件信息").font(.caption).foregroundStyle(.secondary)
@@ -493,12 +478,14 @@ struct PendingDetailPanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer(minLength: 0)
         }
         .padding(16)
     }
 }
 
+
+
+/// 待刻录区：空态窄单栏（120pt）；选中条目时两栏（清单 + 详情）；高度随内容（清单上限 300pt、目录树上限 240pt）
 struct DropZone: View {
     let files: [URL]
     let selected: Binding<String?>
@@ -509,80 +496,28 @@ struct DropZone: View {
     let onSelect: (URL) -> Void
     let onRemove: (URL) -> Void
     let onClear: () -> Void
+    let startAction: (() -> Void)?
 
     private var selectedItem: URL? { files.first { $0.path == selected.wrappedValue } }
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                // 左：顶层条目清单
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("待刻录（\(files.count)）")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    if files.isEmpty {
-                        Text("拖入文件 / 文件夹到这里")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(files, id: \.path) { u in
-                                    PendingListRow(url: u,
-                                                   isSelected: selected.wrappedValue == u.path,
-                                                   isDisabled: isDisabled,
-                                                   onSelect: { onSelect(u) },
-                                                   onRemove: { onRemove(u) })
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    Button("选择文件…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = true
-                        panel.canChooseDirectories = true
-                        panel.allowsMultipleSelection = true
-                        if panel.runModal() == .OK {
-                            onPick(panel.urls)
-                        }
-                    }
-                    .font(.caption)
-                    .disabled(isDisabled)
+            if files.isEmpty {
+                emptyBox
+            } else if let item = selectedItem {
+                HStack(alignment: .top, spacing: 12) {
+                    listColumn
+                        .frame(width: 260)
+                    PendingDetailPanel(url: item,
+                                       expandedDirs: expandedDirs,
+                                       isDisabled: isDisabled,
+                                       onRemove: { onRemove(item) })
+                        .frame(minWidth: 220, idealWidth: 300, maxWidth: 420, alignment: .top)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // 右：选中项内容面板（票 #12 变体 C）
-                Group {
-                    if let item = selectedItem {
-                        PendingDetailPanel(url: item,
-                                           expandedDirs: expandedDirs,
-                                           isDisabled: isDisabled,
-                                           onRemove: { onRemove(item) })
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "hand.point.left").font(.title2).foregroundStyle(.tertiary)
-                            Text("从左侧选择条目查看内容").font(.callout).foregroundStyle(.secondary)
-                            Text("目录内容只读，随目录整体写入。").font(.caption2).foregroundStyle(.tertiary)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Color.secondary.opacity(0.05)))
-            }
-            .frame(minHeight: 220)
-
-            HStack {
-                Button("清空列表", action: onClear)
-                    .font(.callout)
-                    .disabled(isDisabled || files.isEmpty)
-                Spacer()
-                Button("拷贝到光盘") { startAction?() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isDisabled || files.isEmpty)
+                bottomRow
+            } else {
+                listColumn
+                bottomRow
             }
         }
         .padding(14)
@@ -592,35 +527,101 @@ struct DropZone: View {
                 .foregroundStyle(.quaternary)
         )
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            // 等所有 provider 加载完再回调（旧实现固定等 0.1s，慢盘上会丢文件）
-            // macOS 26 实测：loadItem(forTypeIdentifier:) 对 public.file-url 返回 Data（URL 字符串）
-            // 而非 URL 对象，`item as? URL` 恒 nil → 文件静默丢失；
-            // loadFileRepresentation 返回临时副本（文件名字面 "file URL"，随后被清理，烧录时文件消失）
-            // → 用 loadDataRepresentation 取原始路径字符串
-            let group = DispatchGroup()
-            let lock = NSLock()
-            var urls = [URL]()
-            for p in providers {
-                group.enter()
-                p.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
-                    if let data,
-                       let s = String(data: data, encoding: .utf8),
-                       let url = URL(string: s) {
-                        lock.lock()
-                        urls.append(url)
-                        lock.unlock()
-                    }
-                    group.leave()
-                }
-            }
-            group.notify(queue: .main) {
-                _ = onDrop(urls)
-            }
-            return true
+            dropLoad(providers)
         }
     }
 
-    var startAction: (() -> Void)?
+    /// 空态：120pt 窄单栏
+    private var emptyBox: some View {
+        VStack(spacing: 10) {
+            Text("待刻录（0）")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("拖入文件 / 文件夹到这里")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button("选择文件…") { pick() }
+                .font(.caption)
+                .disabled(isDisabled)
+        }
+        .frame(height: 120)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 顶层条目清单（两栏态宽 260，单栏态撑满）
+    private var listColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("待刻录（\(files.count)）")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(files, id: \.path) { u in
+                        PendingListRow(url: u,
+                                       isSelected: selected.wrappedValue == u.path,
+                                       isDisabled: isDisabled,
+                                       onSelect: { onSelect(u) },
+                                       onRemove: { onRemove(u) })
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // 清单高度随内容：每行约 30pt，上限 300 后滚动
+            .frame(height: min(CGFloat(files.count) * 30 + 10, 300))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var bottomRow: some View {
+        HStack {
+            Button("清空列表", action: onClear)
+                .font(.callout)
+                .disabled(isDisabled || files.isEmpty)
+            Spacer()
+            Button("拷贝到光盘") { startAction?() }
+                .buttonStyle(.borderedProminent)
+                .disabled(isDisabled || files.isEmpty)
+        }
+    }
+
+    private func pick() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            onPick(panel.urls)
+        }
+    }
+
+    /// onDrop 加载：等所有 provider 加载完再回调（旧实现固定等 0.1s，慢盘上会丢文件）
+    /// macOS 26 实测：loadItem(forTypeIdentifier:) 对 public.file-url 返回 Data（URL 字符串）
+    /// 而非 URL 对象，`item as? URL` 恒 nil → 文件静默丢失；
+    /// loadFileRepresentation 返回临时副本（文件名字面 "file URL"，随后被清理，烧录时文件消失）
+    /// → 用 loadDataRepresentation 取原始路径字符串
+    private func dropLoad(_ providers: [NSItemProvider]) -> Bool {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls = [URL]()
+        for p in providers {
+            group.enter()
+            p.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
+                if let data,
+                   let s = String(data: data, encoding: .utf8),
+                   let url = URL(string: s) {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            _ = onDrop(urls)
+        }
+        return true
+    }
 }
 
 @main
