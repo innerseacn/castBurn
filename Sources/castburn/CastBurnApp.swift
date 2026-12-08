@@ -269,7 +269,6 @@ struct ContentView: View {
                     .foregroundStyle(.green)
             }
 
-            Spacer()
 
             Text("只能追加文件到盘中，不能删除已刻文件 · 引擎 \(model.activeEngine ?? "自动") · v0.1")
                 .font(.footnote)
@@ -630,6 +629,7 @@ struct CastBurnApp: App {
         WindowGroup("castBurn") {
             ContentView()
         }
+        .windowResizability(.contentSize)
         .commands {
             CommandMenu("帮助") {
                 Button("关于 castBurn") {
