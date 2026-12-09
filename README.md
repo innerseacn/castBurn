@@ -162,12 +162,13 @@ macOS 对 write-once 盘的多 session **固定挂第一个 session**（UDF 与�
   引擎按 `appendable && sessionCount > 0` 优先分类（`DiscStatus.classify`，有自测覆盖）。
 - **CDBOW 报的 open track 长度可能是假值**（曾报 133.7MB 而实际 640KB），读盘前会用驱动器自报容量取 min 钳制。
 - **进度/状态异常时 GUI 会展示框架原始状态字典**，便于诊断而非隐藏问题。
+- **每次刻录都会写一份日志**：`~/Library/Logs/castBurn/burn-<日期>-<时刻>.log`（带毫秒时间戳，记录启动参数、逐状态变化、失败时的原始状态字典）。CLI 失败时直接打印日志路径；GUI 可在「帮助 → 打开刻录日志」查看最新一份。
 - 读真盘会在 `~/Library/Caches/dev.castburn/` 下留镜像缓存（追刻后按新长度重建），可手动删除。
 
 ## 测试
 
 ```bash
-swift build && swift run selftest   # 唯一验证链：编译 + 94 项纯函数断言，无需光驱
+swift build && swift run selftest   # 唯一验证链：编译 + 189 项纯函数断言，无需光驱
 ```
 
 无测试框架（CLT 不带 XCTest / swift-testing），断言写在 `Sources/selftest/main.swift`：

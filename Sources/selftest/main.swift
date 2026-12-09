@@ -610,5 +610,27 @@ check("导出计划：多层嵌套只留最上层",
       DiscExportPlan.session(session: 1, startLba: 0, selection: ["/a", "/a/b", "/a/b/c"])
       == [DiscExportJob(session: 1, startLba: 0, subdir: "", paths: ["/a"])])
 
+// ── BurnLog：刻录日志 ───────────────────────────────────────
+
+check("BurnLog.latest 挑最新 burn-*.log",
+      BurnLog.latest(["burn-20261209-080000.log", "burn-20261209-081500.log", "notes.txt"]) == "burn-20261209-081500.log")
+check("BurnLog.latest 忽略非日志文件",
+      BurnLog.latest(["old.iso", "burn-20261209-080000"]) == nil)
+check("BurnLog.latest 空清单 → nil", BurnLog.latest([]) == nil)
+
+let logDir = FileManager.default.temporaryDirectory
+    .appendingPathComponent("castburn-selftest-logs-\(UUID().uuidString)")
+let testLog = BurnLog(directory: logDir)
+testLog.log("hello")
+testLog.log("tail\n")
+testLog.close()
+let logContent = testLog.fileURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+check("BurnLog 写入文件且内容齐全", logContent.contains("hello") && logContent.contains("tail"))
+check("BurnLog 文件名 burn-*.log",
+      testLog.fileURL.map { $0.lastPathComponent.hasPrefix("burn-") && $0.lastPathComponent.hasSuffix(".log") } ?? false)
+check("BurnLog 日志行带 HH:mm:ss.SSS 前缀",
+      logContent.split(separator: "\n").first.map { $0.count >= 12 && $0[2] == ":" && $0[5] == ":" } ?? false)
+try? FileManager.default.removeItem(at: logDir)
+
 print(failures == 0 ? "\n全部通过 — checks: \(checks)" : "\n\(failures) 个失败 / checks: \(checks)")
 exit(failures == 0 ? 0 : 1)

@@ -351,9 +351,11 @@ case "burn":
             print("刻录失败: \(err)")
             print("--- burn 原始状态 ---")
             dumpCDBOW(op.rawStatus())
+            print("日志: \(op.logFileURL?.path ?? "(日志未启用)")")
             exit(1)
         }
         print("刻录完成。")
+        print("日志: \(op.logFileURL?.path ?? "(日志未启用)")")
         let after = DiscProbe.deviceInfo(device)
         print("写入后: \(after.status)")
         print("下一步验证：")
@@ -361,6 +363,7 @@ case "burn":
         print("  2. 若为追刻：把盘插到 Windows 验证可读（v1 验收项）")
     } catch {
         print("错误：\(UserText.text(for: error))")
+        if let url = BurnLog.latestURL() { print("日志: \(url.path)") }
         exit(1)
     }
 

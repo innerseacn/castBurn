@@ -641,6 +641,17 @@ struct CastBurnApp: App {
                     alert.addButton(withTitle: "好")
                     alert.runModal()
                 }
+                Button("打开刻录日志") {
+                    if let url = BurnLog.latestURL() {
+                        NSWorkspace.shared.open(url)
+                    } else {
+                        let alert = NSAlert()
+                        alert.messageText = "还没有刻录日志"
+                        alert.informativeText = "每次烧录会写一份日志到 ~/Library/Logs/castBurn/"
+                        alert.addButton(withTitle: "好")
+                        alert.runModal()
+                    }
+                }
             }
         }
     }

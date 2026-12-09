@@ -124,13 +124,18 @@ public enum RouteB {
             next = start
         }
         let deviceAddress = try DiscImage.address(forDisplayName: displayName, bsdName: bsdName)
+        let log = BurnLog()
+        log.log("burn start (cdrecord)")
+        log.log("bsd=\(bsdName ?? "-") dev=\(deviceAddress) append=\(append) nextSessionStart=\(next.map { String($0) } ?? "-")")
+        log.log("files: \(files.map { $0.path }.joined(separator: " "))")
         return RouteBOperation(files: files,
                                bsdName: bsdName,
                                deviceAddress: deviceAddress,
                                append: append,
                                nextSessionStart: next,
                                mkisofs: mkisofs,
-                               cdrecord: cdrecord)
+                               cdrecord: cdrecord,
+                               log: log)
     }
 
     // MARK: - 子进程执行（不做任何超时杀进程）
@@ -217,6 +222,7 @@ public final class RouteBOperation: BurnRunning {
     private let nextSessionStart: Int?
     private let mkisofs: String
     private let cdrecord: String
+    private let fileLog: BurnLog
 
     public var progress: BurnProgress {
         lock.lock()
@@ -226,7 +232,7 @@ public final class RouteBOperation: BurnRunning {
 
 
     init(files: [URL], bsdName: String?, deviceAddress: String, append: Bool, nextSessionStart: Int?,
-         mkisofs: String, cdrecord: String) {
+         mkisofs: String, cdrecord: String, log: BurnLog) {
         self.files = files
         self.bsdName = bsdName
         self.deviceAddress = deviceAddress
@@ -234,6 +240,7 @@ public final class RouteBOperation: BurnRunning {
         self.nextSessionStart = nextSessionStart
         self.mkisofs = mkisofs
         self.cdrecord = cdrecord
+        self.fileLog = log
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.perform()
         }
@@ -244,9 +251,16 @@ public final class RouteBOperation: BurnRunning {
 
     public func statusSummary() -> String {
         lock.lock()
-        defer { lock.unlock() }
-        return _log
+        let l = _log
+        lock.unlock()
+        if let p = fileLog.fileURL {
+            return l + "完整日志: \(p.path)\n"
+        }
+        return l
     }
+
+    /// 本次烧录的日志文件路径（nil = 日志未启用）
+    public var logFileURL: URL? { fileLog.fileURL }
 
     /// 空实现——**刻录过程中绝不中断**（中断会卡死光驱并可能报废盘，见 AGENTS 坑 24/26）。
     public func abort() {}
@@ -263,6 +277,7 @@ public final class RouteBOperation: BurnRunning {
         lock.lock()
         _log += text
         lock.unlock()
+        fileLog.log(text)
     }
 
     private func finish(_ state: BurnProgress.State) {
@@ -310,10 +325,14 @@ public final class RouteBOperation: BurnRunning {
             }
 
             finish(.done)
+            log("result: done\n")
+            fileLog.close()
         } catch {
             let msg = UserText.text(for: error)
             log(msg + "\n")
             finish(.failed(msg))
+            log("result: failed\n")
+            fileLog.close()
         }
     }
 }

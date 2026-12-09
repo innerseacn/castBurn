@@ -38,10 +38,17 @@ public final class BurnOperation: BurnRunning {
 
     public private(set) var progress = BurnProgress(state: .idle, percent: 0)
     private let burn: DRBurn
+    private let fileLog: BurnLog
+    /// 上一次已记日志的状态（poll 频繁，只在状态变化时记一行）
+    private var lastStateKey: String?
 
-    init(burn: DRBurn) {
+    init(burn: DRBurn, log: BurnLog) {
         self.burn = burn
+        self.fileLog = log
     }
+
+    /// 本次烧录的日志文件路径（nil = 日志未启用）
+    public var logFileURL: URL? { fileLog.fileURL }
 
 
     /// 轮询一次 burn 状态，刷新 progress。
@@ -76,6 +83,16 @@ public final class BurnOperation: BurnRunning {
             newState = .failed(err ?? state)
         }
         progress = BurnProgress(state: newState, percent: pct)
+        let key = String(describing: newState)
+        if key != lastStateKey {
+            lastStateKey = key
+            fileLog.log("state: \(key) \(Int(pct))%")
+        }
+        if progress.isFinished {
+            fileLog.log("final raw status:\n" + rawStatusText() + "\n")
+            fileLog.log("result: \(key)\n")
+            fileLog.close()
+        }
     }
 
     /// 原始 burn 状态字典（调试用）。
@@ -84,6 +101,15 @@ public final class BurnOperation: BurnRunning {
     }
     /// 原始状态字典的格式化摘要（刻录失败时用于诊断）。
     public func statusSummary() -> String {
+        let raw = rawStatusText()
+        if let p = fileLog.fileURL {
+            return raw + "\n完整日志: \(p.path)"
+        }
+        return raw
+    }
+
+    /// 原始状态字典的格式化文本（诊断内容本体）。
+    private func rawStatusText() -> String {
         rawStatus()
             .sorted { String(describing: $0.key) < String(describing: $1.key) }
             .map { key, value in "  \(key): \(value)" }
@@ -104,6 +130,11 @@ public enum Burner {
     public static func start(device: DRDevice,
                              files: [URL],
                              options: BurnOptions = BurnOptions()) throws -> BurnOperation {
+        let log = BurnLog()
+        log.log("burn start (CDBOW)")
+        log.log("device=\(device.displayName() ?? device.bsdName() ?? "-")")
+        log.log("files: \(files.map { $0.path }.joined(separator: " "))")
+        log.log("options: verify=\(options.verify) maxSpeed=\(options.maxSpeed) mountAfter=\(options.mountAfter) appendable=true")
         let root = try makeRootFolder(from: files)
         guard let track = DRTrack(forRootFolder: root) else {
             throw EngineError.cannotCreateTrack
@@ -120,7 +151,7 @@ public enum Burner {
         // 关键：保持盘打开，允许下一次追刻（CD-R multi-session / UDF incremental write）
         burn.setAppendable(true)
 
-        let op = BurnOperation(burn: burn)
+        let op = BurnOperation(burn: burn, log: log)
         burn.writeLayout(track)
         return op
     }
