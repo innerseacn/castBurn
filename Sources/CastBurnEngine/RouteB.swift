@@ -49,10 +49,13 @@ public enum RouteB {
 
     // MARK: - 纯函数：命令行组装（selftest 覆盖）
 
-    /// mkisofs 参数。规格要求纯 UDF（非 ISO9660 混合）+ RockRidge 元数据。
+    /// mkisofs 参数。ISO9660 + Joliet + RockRidge：
+    /// - `-J`：Joliet 目录（UCS-2 文件名）——macOS/Windows 原生支持，中文文件名不乱码
+    ///   （2026-12-09 实测：`-udf` 会写 UTF-8 字节但 PVD 声明 Latin-1，macOS 挂载必乱码；
+    ///   与 CDBOW 路线实际写出的 ISO9660+Joliet 一致）
     /// - Parameter nextSessionStart: 追刻时下一 session 的起始扇区（框架的 invisible track start）；首写为 nil。
     public static func imageArgs(files: [String], output: String, nextSessionStart: Int?) -> [String] {
-        var args = ["-udf", "-r", "-V", volumeLabel]
+        var args = ["-J", "-r", "-V", volumeLabel]
         if let next = nextSessionStart {
             args += ["-C", "0,\(next)"]
         }

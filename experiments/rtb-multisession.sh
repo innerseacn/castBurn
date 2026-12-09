@@ -125,8 +125,8 @@ else
   echo "== image-only：跳过设备发现"
 fi
 
-echo "== session 1 镜像: mkisofs -udf"
-mkisofs -udf -r -V CASTBURN -o "$IMG/s1.iso" "$DIR1"
+echo "== session 1 镜像: mkisofs -J (Joliet)"
+mkisofs -J -r -V CASTBURN -o "$IMG/s1.iso" "$DIR1"
 ls -lh "$IMG/s1.iso"
 
 if [ "$IMAGE_ONLY" -eq 1 ]; then
@@ -147,8 +147,8 @@ echo "msinfo=$MSINFO"
 
 if [ -n "$DIR2" ]; then
   # session 2 自包含：把 session 1 的目录也塞进去（读端只认一个 session 时才看得到全量）
-  echo "== session 2 镜像: mkisofs -udf -C $MSINFO（含 session 1 目录，自包含）"
-  mkisofs -udf -r -V CASTBURN -C "$MSINFO" -o "$IMG/s2.iso" "$DIR1" "$DIR2"
+  echo "== session 2 镜像: mkisofs -J -C $MSINFO（含 session 1 目录，自包含）"
+  mkisofs -J -r -V CASTBURN -C "$MSINFO" -o "$IMG/s2.iso" "$DIR1" "$DIR2"
   ls -lh "$IMG/s2.iso"
   echo "== session 2 烧录: cdrecord -force -multi（-force 规避 drv_dvd.c 几何 bug）"
   burn "$IMG/s2.iso" 1

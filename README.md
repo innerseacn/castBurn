@@ -122,7 +122,7 @@ Apple 框架对 DVD 只提供 DAO 写策略（`DRBurnStrategyKey` 只有 `CDTAO`
 → **空白 DVD 经框架写完必然封盘**，之后无法追刻。所以：
 
 - 空白 CD → 框架（CDTAO，实测首写 + 校验 + Mac 读回一致）；
-- 空白 DVD / 已可追刻的盘 → 路线 B：`mkisofs -udf -r` 出镜像 → `cdrecord -multi` 首写 →
+- 空白 DVD / 已可追刻的盘 → 路线 B：`mkisofs -J -r` 出镜像（Joliet：中文文件名 macOS/Windows 不乱码） → `cdrecord -multi` 首写 →
   追刻加 `-force`（绕开 cdrecord 读已写盘 rzone 归零的已知 bug）→ 每段写完 `cdrecord -fix`（不关盘，盘仍 `appendable`）。
 
 ### 读：为什么绕开挂载

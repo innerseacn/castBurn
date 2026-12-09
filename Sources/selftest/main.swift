@@ -75,7 +75,7 @@ check("三项可关", !custom.verify && !custom.maxSpeed && !custom.mountAfter)
 // ── RouteB：路线 B（cdrecord）命令行组装 ─────────────────────
 
 let img = RouteB.imageArgs(files: ["/a", "/b"], output: "/tmp/x.iso", nextSessionStart: nil)
-check("镜像参数含 -udf -r -V", img.contains("-udf") && img.contains("-r") && img.contains("-V"))
+check("镜像参数含 -J -r -V（Joliet，中文文件名不乱码）", img.contains("-J") && img.contains("-r") && img.contains("-V") && !img.contains("-udf"))
 check("默认卷标 CASTBURN", img[img.firstIndex(of: "-V")! + 1] == RouteB.volumeLabel)
 check("首写不带 -C", !img.contains("-C"))
 check("-o 位于文件列表之前", img.firstIndex(of: "-o")! < img.count - 1)

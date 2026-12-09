@@ -42,7 +42,7 @@ macOS 原生 GUI 数据光盘刻录工具。核心差异化能力：**multi-sess
 | 后备引擎 | Homebrew `cdrtools` | 存在且 bottled（3.02a09）；cdrecord 对 CD multi-session 有长期支持 |
 | 构建 | Swift 6.3.3 + SPM（CLT） | 本机无完整 Xcode；GUI 开发用 SPM executable 跑 SwiftUI；打包阶段再包 .xcodeproj |
 | 架构 | `CastBurnEngine`（引擎模块）+ `castburn`（SwiftUI GUI）+ `castburn-probe`（CLI 原型） | 原型先行验证三实验；UI 不直接碰 CDBOW |
-| 文件系统 | 纯 UDF（非 ISO9660 混合） | 与 Windows"U盘模式"布局一致，跨平台追刻兼容 |
+| 文件系统 | ISO9660 + Joliet + RockRidge（2026-12-09 修订） | 实测 CDBOW 与 `mkisofs -udf` 都非纯 UDF；`-udf` 写 UTF-8 字节但 PVD 声明 Latin-1，macOS 挂载中文文件名乱码（`-J` Joliet 两路线均正确）；Joliet 为 macOS/Windows 原生支持 |
 
 ## 验收实验（需外置光驱 + 空白 CD-R/DVD±R）
 
