@@ -33,6 +33,10 @@ final class AppModel: ObservableObject {
     @Published var showBrowser = false
     /// 弹出中（防重复点击）
     @Published var ejecting = false
+    /// bundle 版本（与「关于」框同源；动态读取，不再写死，避免每次发布漏改）
+    let appVersion: String = {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知版本"
+    }()
 
     private var pollTimer: Timer?
 
@@ -270,7 +274,7 @@ struct ContentView: View {
             }
 
 
-            Text("只能追加文件到盘中，不能删除已刻文件 · 引擎 \(model.activeEngine ?? "自动") · v0.1")
+            Text("只能追加文件到盘中，不能删除已刻文件 · 引擎 \(model.activeEngine ?? "自动") · v\(model.appVersion)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
