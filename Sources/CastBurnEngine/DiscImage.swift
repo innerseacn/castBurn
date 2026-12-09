@@ -154,7 +154,7 @@ public enum DiscImage {
             throw EngineError.discReadFailed(
                 "找到多个光驱（\(list)）但都无法与当前设备名匹配（\(displayName ?? "无名字")）")
         }
-        throw EngineError.discReadFailed("找不到可用的 SCSI 设备地址（cdrecord -inq 探测全失败）——光驱是否已连接？")
+        throw EngineError.discReadFailed("找不到可用的 SCSI 设备地址（cdrecord -inq 探测全失败）——光驱是否已连接？若刚解挂过或拔插过光驱，请换 USB 口重插或重启（IODVDServices 设备节点丢失后，重插同一口可能唤不回来）")
     }
 
 
