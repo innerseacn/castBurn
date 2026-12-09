@@ -163,6 +163,15 @@ public struct MergedDiscView: Sendable {
     public func versions(of path: String) -> [MergedDiscVersion] {
         versionsByPath[path] ?? []
     }
+    /// 某路径下的所有文件路径（不含目录，递归）；用于「全部导出」，逐文件取各 session 的最新版。
+    public func allFiles(under path: String) -> Set<String> {
+        let prefix = path == "/" ? "/" : path + "/"
+        return Set(versionsByPath.compactMap { (p, versions) in
+            guard let latest = versions.last, !latest.entry.isDirectory else { return nil }
+            guard p == "/" || p.hasPrefix(prefix) else { return nil }
+            return p
+        })
+    }
 
     /// session 的起始扇区；清单里没有这个 session 时为 nil。
     public func startLba(for session: Int) -> Int? {
